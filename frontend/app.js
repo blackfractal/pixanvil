@@ -470,8 +470,27 @@ function progressView(j){
 let openJobId=null;
 function openJob(j){openJobId=j.id;showJob(j,activeJobs);$('#job-dialog').showModal();}
 const jobStatus={queued:'Waiting in the queue',submitting:'Sending to ComfyUI',running:'Rendering now',collecting:'Saving results',unknown:'Needs attention: ComfyUI may still be working on it',complete:'Finished',failed:'Failed',cancelled:'Cancelled',abandoned:'Abandoned'};
+// Unfinished jobs in the order they run (as Store.active orders them): those already handed to ComfyUI, then queued jobs
+// moved to the front, the most recently moved first, then the other queued jobs in the order they were queued.
+function queueOrder(jobs){
+  return [...jobs].sort((a,b)=>(a.state==='queued')-(b.state==='queued')||!a.queue_first-!b.queue_first
+    ||(b.queue_first||'').localeCompare(a.queue_first||'')||a.created.localeCompare(b.created));
+}
+// How many jobs run before this one.
+function jobsAhead(j,active){return queueOrder(active).findIndex(a=>a.id===j.id);}
+// ⇡ Move to front, for a queued job with another queued job ahead of it (_plans/queue.md). It never opens the job
+// it sits on.
+function frontButton(j,active){
+  const ordered=queueOrder(active),firstQueued=ordered.find(a=>a.state==='queued');
+  if(j.state!=='queued'||firstQueued?.id===j.id)return null;
+  const b=el('button','quiet','⇡ Move to front');b.type='button';
+  b.title='Start this job next, as soon as the job running now finishes';
+  b.addEventListener('keydown',e=>e.stopPropagation());
+  b.onclick=run(async e=>{e.stopPropagation();await api(`/jobs/${j.id}/front`,'POST');await refreshJobs();});
+  return b;
+}
 function showJob(j,active){
-  const r=j.recipe,ahead=active.filter(a=>a.created<j.created).length;
+  const r=j.recipe,ahead=jobsAhead(j,active);
   const details={
     Status:jobStatus[j.state]||j.state,
     Queue:j.state==='queued'?(ahead?`${count(ahead,'job','jobs')} ahead of it`:'Next up'):null,
@@ -492,6 +511,7 @@ function showJob(j,active){
   const actions=[];
   const reuse=el('button','quiet','Reuse settings');reuse.onclick=run(async()=>{endEditing(false);await restoreRecipe(r);$('#job-dialog').close();tab('generate');});actions.push(reuse);
   if(j.state==='queued'){const edit=el('button','quiet','Edit settings');edit.title='Change this job\'s settings before it starts. It keeps its place in the queue';edit.onclick=run(()=>editJob(j));actions.push(edit);}
+  const front=frontButton(j,active);if(front)actions.push(front);
   if(j.state==='queued'||j.state==='unknown'){
     const b=el('button','quiet',j.state==='queued'?'Cancel queued':'Abandon local job');b.title=j.state==='queued'?'Take this job out of the queue before it starts':'Stop tracking this job here. ComfyUI may still finish it on SPARK';
     b.onclick=run(async()=>{await api(`/jobs/${j.id}/${j.state==='queued'?'cancel':'abandon'}`,'POST');await refreshJobs();});actions.push(b);
@@ -506,7 +526,7 @@ let jobStates=null;
 async function refreshJobs(){
   const jobs=(await api('/jobs')).items;
   checkEditing(jobs);
-  const sig=JSON.stringify(jobs.map(j=>[j.id,j.state,j.outputs,j.error,j.progress]));
+  const sig=JSON.stringify(jobs.map(j=>[j.id,j.state,j.outputs,j.error,j.progress,j.queue_first]));
   if(sig===lastSignature)return;
   lastSignature=sig;
   const failed=jobStates?jobs.filter(j=>j.state==='failed'&&jobStates[j.id]&&jobStates[j.id]!=='failed'):[];
@@ -515,6 +535,7 @@ async function refreshJobs(){
   const gallerySig=JSON.stringify(jobs.map(j=>[j.id,j.outputs]));
   const changed=galleryJobSignature!==''&&galleryJobSignature!==gallerySig;
   galleryJobSignature=gallerySig;
+  const active=jobs.filter(j=>['queued','submitting','running','collecting','unknown'].includes(j.state));
   const container=$('#history-list');container.replaceChildren();
   if(!jobs.length)container.append(el('p','muted','Your generation history will appear here.'));
   for(const j of jobs){
@@ -524,6 +545,7 @@ async function refreshJobs(){
     const actions=el('div'),reuse=el('button','quiet','Reuse settings');reuse.title='Open Generate with this job\'s settings, to run it again or change it';
     reuse.onclick=run(async()=>{endEditing(false);await restoreRecipe(j.recipe);tab('generate');});actions.append(reuse);
     if(j.state==='queued'){const edit=el('button','quiet','Edit settings');edit.title='Change this job\'s settings before it starts. It keeps its place in the queue';edit.onclick=run(()=>editJob(j));actions.append(edit);}
+    const front=frontButton(j,active);if(front)actions.append(front);
     if(j.state==='queued'||j.state==='unknown'){
       const b=el('button','quiet',j.state==='queued'?'Cancel queued':'Abandon local job');b.title=j.state==='queued'?'Take this job out of the queue before it starts':'Stop tracking this job here. ComfyUI may still finish it on SPARK';
       b.onclick=run(async()=>{await api(`/jobs/${j.id}/${j.state==='queued'?'cancel':'abandon'}`,'POST');await refreshJobs();});actions.append(b);
@@ -536,14 +558,15 @@ async function refreshJobs(){
     }
     row.append(status,body,actions);container.append(row);
   }
-  const active=jobs.filter(j=>['queued','submitting','running','collecting','unknown'].includes(j.state));
   $('#activity').replaceChildren();
   if(!active.length)$('#activity').textContent='Ready for your next idea.';
-  for(const j of active){
+  // In the order the jobs will run.
+  for(const j of queueOrder(active)){
     const item=el('div','activity-job');item.tabIndex=0;item.setAttribute('role','button');item.setAttribute('aria-label','Show job details: '+j.recipe.prompt);
     item.onclick=()=>openJob(j);
     item.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();item.click();}};
     item.append(el('p','',`${j.state.toUpperCase()} · ${j.recipe.prompt.slice(0,85)}${j.error?' — '+j.error:''}`),inputThumbs(j.recipe),progressView(j));
+    const front=frontButton(j,active);if(front)item.append(front);
     $('#activity').append(item);
   }
   $('#footer-status').textContent=active.length?`${active.length} active job(s) · progress updates every 2 seconds`:'Your library stays on this machine.';
@@ -593,7 +616,7 @@ async function loadTrees(){
 }
 async function loadTree(id){
   const tree=await api('/branches/'+encodeURIComponent(id));
-  const fresh=branchTree?.id!==tree.id;
+  const fresh=branchTree?.id!==tree.id,previous=fresh?null:branchTree;
   branchOpenId=tree.id;branchTree=tree;
   $('#tree-picker').hidden=true;$('#tree-view').hidden=false;
   if(document.activeElement!==$('#tree-name'))$('#tree-name').value=tree.name;
@@ -609,9 +632,43 @@ async function loadTree(id){
     const focus=branchFocus;branchFocus=[];
     cy.elements().unselect();for(const item of focus)cy.getElementById(pairByClip.get(item)?.id||item).select();
   }
-  if(branchChainToOpen&&cy){const chain=branchChainToOpen;branchChainToOpen=null;openChain(chain.steps,chain.saved);}
-  // A gap in an opened chain fills itself in when a take for that connection arrives.
-  else if(builder?.gaps.size)renderBuilder();
+  if(branchChainToOpen&&cy){const chain=branchChainToOpen;branchChainToOpen=null;await openChain(chain.steps,chain.saved);}
+  // A chain open in the builder follows the tree: a piece cut meanwhile becomes its take's pieces (refreshBuilder), and
+  // a gap fills itself in when a take for that connection arrives.
+  else if(builder){const changed=await refreshBuilder(previous);if(changed||builder.gaps.size)renderBuilder();}
+}
+// Steps of the chain being built whose clips are gone from the tree (a piece a new cut has divided, or a deleted take)
+// are read again by the same rule as a saved chain. `previous` is the tree as it was, for those steps' images.
+// Returns whether anything changed.
+async function refreshBuilder(previous){
+  const missing=builder.steps.map((id,i)=>[id,i]).filter(([id])=>id&&!clipById.has(id));
+  if(!missing.length||!previous)return false;
+  const keyOf=id=>previous.nodes.find(n=>n.id===id)?.label_key;
+  const read=await Promise.all(missing.map(([id])=>{
+    const old=previous.clips.find(c=>c.id===id);
+    return api('/branches/resolve','POST',{tree:branchTree.id,steps:[{clip:id,start_key:old&&keyOf(old.source),end_key:old&&keyOf(old.target)}]});
+  }));
+  const steps=[],gaps=new Map(),total=builder.steps.length;
+  for(const [i,id] of builder.steps.entries()){
+    const m=missing.findIndex(([,j])=>j===i);
+    if(m<0){if(!id)gaps.set(steps.length,builder.gaps.get(i));steps.push(id);continue;}
+    if(read[m].cut){
+      // This step cannot be placed (its images left the tree), so the chain ends before it.
+      builder.notes.push(`Steps ${i+1} to ${total} were removed: step ${i+1}'s clip was deleted and its images are no longer in this tree.`);
+      if(builder.chainId){
+        builder.notes.push(`This is now a copy of the steps that remain. Saving it makes a new chain; "${builder.name}" keeps all its steps.`);
+        builder.chainId=null;builder.name=`${builder.name} (part)`;builder.saved=false;
+      }
+      break;
+    }
+    for(const step of read[m].steps){
+      if(!step.clip)gaps.set(steps.length,{source:step.source,target:step.target,piece:step.piece});
+      steps.push(step.clip);
+    }
+    builder.notes.push(...read[m].notes);
+  }
+  builder.steps=steps;builder.gaps=gaps;
+  return true;
 }
 // Saved positions win. A tree seen for the first time is laid out left to right by dagre; after that a new node
 // goes one column right of its start, or one column left of its end for a clip built backwards, and nothing
@@ -706,11 +763,15 @@ function branchStyle(){
     {selector:'node:selected',style:{'border-color':SELECTED,'border-width':3,opacity:1}},
     {selector:'edge',style:{'curve-style':'bezier','control-point-step-size':40,width:3,'line-color':'#5b6450','target-arrow-shape':'triangle','target-arrow-color':'#5b6450',
       label:'data(label)','text-wrap':'wrap',color:'#cbd0c3','font-size':10,'text-background-color':'#101210','text-background-opacity':1,'text-background-padding':3}},
-    // Dotted: no finished take yet. Orange: takes queued. Pulsing: a take generating now, green when nothing is
-    // queued after it. Together the orange lines show the whole queue and the pulsing one shows what runs now.
-    {selector:'edge.pending',style:{'line-style':'dashed'}},
-    // Both ways between two images: straight, with endpoints set by placeTwoWay so the pair runs side by side.
-    {selector:'edge.two-way',style:{'curve-style':'straight'}},
+    // Dotted muted blue: a trim path piece, a fixed range of one take (the blue of a cut point's outline). Solid lines
+    // are true takes. Orange: takes queued. Pulsing: a take generating now, green when nothing is queued after it.
+    // Together the orange lines show the whole queue and the pulsing one shows what runs now.
+    {selector:'edge.trim',style:{'line-style':'dotted','line-color':'#5d86ad','target-arrow-color':'#5d86ad'}},
+    // Several connections between the same two images (both ways, or a take beside a piece): straight, side by side,
+    // with endpoints set by placeParallel.
+    // Their labels run along the line, outlined rather than boxed, so the lines beside them stay visible.
+    {selector:'edge.parallel',style:{'curve-style':'straight','text-rotation':'autorotate','text-background-opacity':0,
+      'text-outline-color':'#101210','text-outline-width':2,'font-size':9}},
     // A clip that starts and ends on the same image: a loop over the top of the image.
     {selector:'edge.self',style:{'loop-direction':'0deg','loop-sweep':'-100deg','control-point-step-size':110,'source-endpoint':'50% -25%','target-endpoint':'-50% -25%'}},
     {selector:'edge.rendering',style:{'line-color':GENERATING,'target-arrow-color':GENERATING}},
@@ -780,15 +841,18 @@ function updateBranchLabels(){
 }
 // The text under a node: its label, and its state when it has no picture.
 function nodeCaption(n){
-  const state=n.split?`✂ frame ${n.split.frame}`:{pending:'Rendering…',missing:'Deleted image'}[n.kind]||(n.available?'':'No saved frame');
+  const take=n.split&&clipById.get(n.split.clip);
+  const state=n.split?`✂ ${take?`take ${take.take} · `:''}frame ${n.split.frame}`:{pending:'Rendering…',missing:'Deleted image'}[n.kind]||(n.available?'':'No saved frame');
   return [n.label||n.default_label,state].filter(Boolean).join(' · ');
 }
-// ---- Takes: every clip between the same two nodes is one pair, drawn as one connection however many there are. ----
+// ---- Takes: every true take between the same two nodes is one pair, drawn as one solid connection however many there
+// are. A trim path piece (a fixed range of one take) is a pair of its own, drawn dotted, so two images can have both.
+// Solid pairs are keyed "source>target"; trim pairs "trim:<take>:source>target", which is also their graph id. ----
 function setPairs(tree){
   branchPairs=new Map();
   for(const c of tree.clips){
-    const key=c.source+'>'+c.target;
-    if(!branchPairs.has(key))branchPairs.set(key,{key,source:c.source,target:c.target,takes:[],pending:[],labelMode:'stats',label:''});
+    const key=c.piece?`trim:${c.piece.clip}:${c.source}>${c.target}`:c.source+'>'+c.target;
+    if(!branchPairs.has(key))branchPairs.set(key,{key,source:c.source,target:c.target,takes:[],pending:[],labelMode:'stats',label:'',trim:c.piece?.clip||null});
     const pair=branchPairs.get(key);
     (c.pending?pair.pending:pair.takes).push(c);
     pair.labelMode=c.pair_label_mode||'stats';pair.label=c.pair_label||'';
@@ -798,11 +862,36 @@ function setPairs(tree){
     pair.takes.sort((a,b)=>a.take-b.take);
     pair.preferred=pair.takes.find(c=>c.preferred)||pair.takes[0]||null;
     // The connection's graph id is its pair, not a take, so it stays the same when the preferred take changes.
-    pair.id='pair:'+key;
+    pair.id=pair.trim?key:'pair:'+key;
     pair.rendering=pair.pending.filter(c=>c.state!=='queued').length;
     pair.queued=pair.pending.length-pair.rendering;
     pairByEdge.set(pair.id,pair);
     for(const c of [...pair.takes,...pair.pending])pairByClip.set(c.id,pair);
+  }
+  setLanes();
+}
+// Where each line runs among the connections between the same two images (up to four: a true take and a trim piece
+// each way). `lane` is how far a line is drawn to the left of its own direction of travel, in pixels: lines both ways
+// sit either side of the middle, and lines one way are spread across it. A lone line has no lane.
+const LANE_GAP=12;
+function setLanes(){
+  const between=new Map();
+  for(const p of branchPairs.values()){
+    p.lane=null;
+    if(p.source===p.target)continue;
+    const key=[p.source,p.target].sort().join('|');
+    if(!between.has(key))between.set(key,[]);
+    between.get(key).push(p);
+  }
+  for(const pairs of between.values()){
+    if(pairs.length<2)continue;
+    const ways=new Map();
+    for(const p of pairs){if(!ways.has(p.source))ways.set(p.source,[]);ways.get(p.source).push(p);}
+    for(const way of ways.values()){
+      // The true take nearest the middle, then the trim piece.
+      way.sort((a,b)=>!!a.trim-!!b.trim);
+      way.forEach((p,i)=>{p.lane=ways.size>1?LANE_GAP*(1+2*i):LANE_GAP*(2*i-(way.length-1));});
+    }
   }
 }
 // The stats label: the preferred take's length and its number among the takes, then, on a second line, what is
@@ -810,31 +899,32 @@ function setPairs(tree){
 function pairCaption(p){
   const fresh=p.takes.filter(c=>!c.seen).length,isNew=fresh>1?`${fresh} new`:fresh?'new':'';
   const parts=isNew?[isNew]:[],coming=[];
-  if(p.labelMode==='custom'&&p.label)parts.push(p.label);
+  // A trim piece's line is short and often beside a true take's: its length only (which take and frames are in its panel).
+  if(p.trim&&p.preferred)parts.push(`${p.preferred.seconds} s`);
+  else if(p.labelMode==='custom'&&p.label)parts.push(p.label);
   else if(p.preferred)parts.push(`${p.preferred.seconds} s`+(p.takes.length>1?` · take ${p.preferred.take} · ${p.takes.length} takes`:''));
   if(p.rendering)coming.push(renderingWords(p));
   if(p.queued)coming.push(p.preferred||p.rendering?`+${p.queued} queued`:p.queued>1?`${p.queued} queued`:'queued');
   return [parts.join(' · '),coming.join(' · ')].filter(Boolean).join('\n');
 }
 function pairName(p){return `${nodeName(p.source)} → ${nodeName(p.target)}`;}
-// A connection's state classes (no finished take yet, rendering, queued, a take not played yet), and with its shape
-// (a loop on one image, or one of two connections both ways) for its own line. Pieces drawn through a group's ports
-// take the state only.
+// A connection's kind and state classes (a trim piece, rendering, queued, a take not played yet), and with its shape
+// (a loop on one image, or one of several connections between two images) for its own line. Pieces drawn through a
+// group's ports take the kind and state only.
 function pairStateClasses(p){
-  return [p.preferred?'':'pending',p.rendering?'rendering':'',p.takes.some(c=>!c.seen)?'unseen':'',p.queued?'queued':''].join(' ').trim();
+  return [p.trim?'trim':'',p.rendering?'rendering':'',p.takes.some(c=>!c.seen)?'unseen':'',p.queued?'queued':''].join(' ').trim();
 }
 function pairClasses(p){
-  return [pairStateClasses(p),p.source===p.target?'self':branchPairs.has(p.target+'>'+p.source)?'two-way':''].join(' ').trim();
+  return [pairStateClasses(p),p.source===p.target?'self':p.lane!==null?'parallel':''].join(' ').trim();
 }
-// Connections both ways between two images are two straight parallel lines, each shifted to the left of its own
-// direction of travel, so the pair sits side by side with the left-to-right (forward) one on top. Cytoscape draws them through explicit endpoints on the node
-// borders, worked out here and again whenever a node moves.
-const TWO_WAY_GAP=12;
-function placeTwoWay(edge){
-  const s=edge.source().position(),t=edge.target().position();
+// Connections sharing two images are straight parallel lines, each shifted `lane` pixels to the left of its own direction
+// of travel (setLanes), so lines both ways sit side by side with the left-to-right (forward) one on top. Cytoscape draws
+// them through explicit endpoints on the node borders, worked out here and again whenever a node moves.
+function placeParallel(edge){
+  const s=edge.source().position(),t=edge.target().position(),lane=edge.data('lane')||0;
   const length=Math.hypot(t.x-s.x,t.y-s.y);
   if(length<1)return;
-  const ux=(t.x-s.x)/length,uy=(t.y-s.y)/length,ox=uy*TWO_WAY_GAP,oy=-ux*TWO_WAY_GAP;
+  const ux=(t.x-s.x)/length,uy=(t.y-s.y)/length,ox=uy*lane,oy=-ux*lane;
   // From the shifted point inside a node, travelling along (dx, dy): where the line leaves the node's rectangle.
   const exit=(dx,dy)=>{
     const across=dx?((dx>0?NODE_W:-NODE_W)/2-ox)/dx:Infinity,down=dy?((dy>0?NODE_H:-NODE_H)/2-oy)/dy:Infinity;
@@ -861,7 +951,7 @@ async function drawTree(tree,fit){
     ...tree.nodes.filter(n=>!layout.hidden.has(n.id)).map(n=>({group:'nodes',classes:n.kind+(n.split?' split':''),position:at(n.id),
       data:{id:n.id,label:nodeCaption(n),...(n.thumbnail?{thumb:n.thumbnail}:{})}})),
     ...[...branchPairs.values()].filter(p=>!layout.hiddenPairs.has(p.id)).map(p=>({group:'edges',classes:pairClasses(p),
-      data:{id:p.id,source:p.source,target:p.target,label:pairCaption(p)}})),
+      data:{id:p.id,source:p.source,target:p.target,label:pairCaption(p),lane:p.lane}})),
     ...layout.edges,
   ];
   if(!cy){
@@ -905,7 +995,7 @@ async function drawTree(tree,fit){
     // Selecting several items offers them as a chain. Runs after the tap handlers, so it wins over a single item's panel.
     cy.on('select unselect',()=>{if(redrawingTree||builder)return;clearTimeout(chainTimer);chainTimer=setTimeout(showChainSelection,0);});
     // Dropped nodes keep their place; a dragged selection saves in one request.
-    cy.on('position','node',e=>e.target.connectedEdges('.two-way').forEach(placeTwoWay));
+    cy.on('position','node',e=>e.target.connectedEdges('.parallel').forEach(placeParallel));
     cy.on('dragfree','node',e=>{
       const id=e.target.id();if(id.startsWith('job:'))return;
       if(e.target.data('group'))return;
@@ -924,7 +1014,7 @@ async function drawTree(tree,fit){
     if(builder)markBuilder();
     if(!fit)cy.viewport(viewport);
   }
-  cy.edges('.two-way').forEach(placeTwoWay);
+  cy.edges('.parallel').forEach(placeParallel);
   if(fit){clearBranchPanel();cy.fit(undefined,40);}
 }
 const BRANCH_HINT='Click an image or a connection. Drag off an image\'s right or left edge to make a new clip after or before it: drop on an image to connect the two, on the ghost Extend image to extend, or on empty space to cancel. For a chain, shift-click connections in order, click two images, or shift-drag a box; Build chain does anything else. Drag the middle of an image to move it, scroll to zoom, F to fit.';
@@ -941,10 +1031,12 @@ function clearBranchPanel(){
   }
   const list=el('div','take-list');
   for(const chain of chains){
-    const row=el('div','take-row'),changed=chain.steps.filter(s=>!clipById.has(s.clip)).length;
-    const seconds=Math.round(chain.steps.reduce((sum,s)=>sum+(clipById.get(s.clip)?.seconds||0),0)*10)/10;
-    const load=el('button','take-play',[chain.name,count(chain.steps.length,'step','steps'),changed?`${changed} changed`:`${seconds} s`].join(' · '));
-    load.type='button';load.title='Open in the chain builder';load.onclick=()=>openChain(chain.steps,chain);
+    // As it plays now: a piece cut since it was saved counts as its pieces, and a step that cannot play as missing.
+    const now=chain.resolved.steps,missing=now.filter(s=>!s.clip).length+(chain.resolved.cut?1:0);
+    const seconds=Math.round(now.reduce((sum,s)=>sum+(clipById.get(s.clip)?.seconds||0),0)*10)/10;
+    const row=el('div','take-row');
+    const load=el('button','take-play',[chain.name,count(now.length,'step','steps'),missing?`${missing} missing`:`${seconds} s`].join(' · '));
+    load.type='button';load.title='Open in the chain builder';load.onclick=run(()=>openChain(chain.steps,chain));
     const remove=el('button','take-icon','🗑');remove.type='button';remove.title='Delete this saved chain';
     remove.setAttribute('aria-label',`Delete saved chain ${chain.name}`);
     remove.onclick=run(async()=>{
@@ -971,6 +1063,8 @@ function followRange(video,clip,atEnd){
     if(ranges.get(video)!==p||!video.isConnected)return;
     if(!video.paused&&video.currentTime>=p.end-half)atEnd();
     else if(video.currentTime<p.start-half)video.currentTime=p.start+half;
+    // Paused (stepping, or dragging the seek bar), the piece stays on its own frames.
+    else if(video.paused&&video.currentTime>=p.end)video.currentTime=p.end-half;
     watch();
   };
   const watch=()=>video.requestVideoFrameCallback?video.requestVideoFrameCallback(check):setTimeout(check,30);
@@ -1152,22 +1246,18 @@ function beginBuilder(state){
   cy.autounselectify(true);
   builder=state;renderBuilder();
 }
-// Opens saved steps ({clip, start_key, end_key}) in the builder. A deleted take is replaced by the preferred take
-// between the same two images; with none left the step stays as a gap. `saved` is the saved chain, if it is one.
-// When later steps cannot be opened at all (their images are now in another tree), the builder holds a copy, so
-// saving never overwrites the full saved chain with its surviving start.
-function openChain(steps,saved=null){
-  const nodeByKey=new Map(branchTree.nodes.filter(n=>n.label_key).map(n=>[n.label_key,n.id]));
-  const ids=[],gaps=new Map(),notes=[];
-  let cut=false;
-  for(const [i,step] of steps.entries()){
-    const clip=clipById.get(step.clip);
-    if(clip){ids.push(clip.id);continue;}
-    const source=nodeByKey.get(step.start_key),target=nodeByKey.get(step.end_key);
-    if(!source||!target){notes.push(`Steps ${i+1} to ${steps.length} could not be opened: step ${i+1}'s clip was deleted and its images are no longer in this tree.`);cut=true;break;}
-    const pair=branchPairs.get(source+'>'+target);
-    if(pair?.preferred){ids.push(pair.preferred.id);notes.push(`Step ${i+1}'s take was deleted, so it uses take ${pair.preferred.take} instead.`);}
-    else{ids.push(null);gaps.set(i,{source,target});}
+// Opens saved steps ({clip, start_key, end_key}, and for a piece its take and frames) in the builder, as the server's
+// one rule for reading a chain says they play now (branches.resolve_steps): a piece cut since it was saved becomes its
+// take's pieces across the same frames; a deleted take is replaced by the preferred take between the same two images,
+// or left as a gap; a piece whose take was deleted is always a gap. `saved` is the saved chain, if it is one. When later
+// steps cannot be opened at all (their images are now in another tree), the builder holds a copy, so saving never
+// overwrites the full saved chain with its surviving start.
+async function openChain(steps,saved=null){
+  const found=await api('/branches/resolve','POST',{tree:branchTree.id,steps});
+  const ids=[],gaps=new Map(),notes=found.notes,cut=found.cut;
+  for(const step of found.steps){
+    if(!step.clip)gaps.set(ids.length,{source:step.source,target:step.target,piece:step.piece});
+    ids.push(step.clip);
   }
   const first=clipById.get(ids[0])?.source||gaps.get(0)?.source;
   if(!first){notice('This chain cannot be opened: its first clip was deleted and its images are no longer in this tree.');return;}
@@ -1205,6 +1295,7 @@ function renderBuilder(){
   stopBranchVideo();
   // A take that has arrived for a gap fills it.
   for(const [i,gap] of builder.gaps){
+    if(gap.piece)continue;
     const pair=branchPairs.get(gap.source+'>'+gap.target);
     if(pair?.preferred){builder.steps[i]=pair.preferred.id;builder.gaps.delete(i);builder.saved=false;}
   }
@@ -1222,7 +1313,9 @@ function renderBuilder(){
   for(const note of builder.notes)$('#branch-info').append(el('p','muted',note));
   if(builder.gaps.size){
     const [i,gap]=[...builder.gaps][0];
-    $('#branch-info').append(el('p','builder-warning',`Step ${i+1} (${nodeName(gap.source)} → ${nodeName(gap.target)}) has no take left, so the chain cannot play, export or be saved. A new take of that connection fills the gap when it finishes, while the chain is open here or the next time it is opened.`));
+    $('#branch-info').append(el('p','builder-warning',gap.piece
+      ?`Step ${i+1} (${nodeName(gap.source)} → ${nodeName(gap.target)}) was a piece of a take that has been deleted, so the chain cannot play, export or be saved. Choose a take for it in the list (different footage), or undo back past it.`
+      :`Step ${i+1} (${nodeName(gap.source)} → ${nodeName(gap.target)}) has no take left, so the chain cannot play, export or be saved. A new take of that connection fills the gap when it finishes, while the chain is open here or the next time it is opened.`));
   }
   $('#branch-info').append(el('p','muted',clips.length?'Click a blue connection to add the next step. The same one can be added again and again.':'Click a blue connection to add the first step.'));
   const playFrom=from=>playClips($('#branch-preview'),clips,{captionEl:caption,from,
@@ -1230,6 +1323,7 @@ function renderBuilder(){
     onShow:(clip,i)=>{highlightPlaying(clip);markStepPlaying(i);}});
   // A chain with a gap cannot play, so its steps cannot be played from either.
   const column=chainColumn(builder.start,clips,{gaps:builder.gaps,onTake:(i,id)=>{builder.steps[i]=id;builderChanged();},
+    onFill:(i,id)=>{builder.steps[i]=id;builder.gaps.delete(i);builderChanged();},
     onPick:complete?i=>{stopBranchVideo();playFrom(i);}:null});
   $('#branch-info').append(column);column.scrollTop=column.scrollHeight;
   const play=actionButton('▶ Play chain',()=>playFrom(0),'Play the clips in the chain back to back. The browser may hitch slightly at each join; Export chain joins them seamlessly. Click a step in the list to play from there');
@@ -1264,7 +1358,7 @@ function saveChainRow(state,clips,complete,afterSave){
 // A chain drawn down the side panel: every image it visits, in order, with the connection between each pair, its
 // length and its take. An image visited twice appears twice, as the footage does. Used by the builder and by quick
 // chains; `gaps` are the builder's steps with no take left, and `onTake(i, clip id)` runs when a take is chosen.
-function chainColumn(start,clips,{gaps=new Map(),onTake,onPick}){
+function chainColumn(start,clips,{gaps=new Map(),onTake,onPick,onFill}){
   const column=el('div','chain-column');
   // With onPick(i), clicking step i, or the image it starts from, plays the chain from that step (the last image, from
   // the last step). Choosing a take in a step's list does not.
@@ -1281,9 +1375,16 @@ function chainColumn(start,clips,{gaps=new Map(),onTake,onPick}){
   const first=image(start);pickable(first,0,'the start');column.append(first);
   clips.forEach((clip,i)=>{
     if(!clip){
-      const link=el('div','column-link missing');
-      link.append(el('div','column-arrow'),el('span','','No take left'));
-      column.append(link,image(gaps.get(i).target));return;
+      const gap=gaps.get(i),link=el('div','column-link missing');
+      link.append(el('div','column-arrow'),el('span','',gap.piece?'Piece of a deleted take':'No take left'));
+      // A piece is never swapped for other footage by itself; a true take between the same images can be chosen here.
+      const instead=gap.piece&&onFill&&branchPairs.get(gap.source+'>'+gap.target)?.preferred;
+      if(instead){
+        const use=el('button','quiet',`Use take ${instead.take}`);use.type='button';
+        use.title='Fill this step with the true take between the same two images (different footage from the deleted piece)';
+        use.onclick=()=>onFill(i,instead.id);link.append(use);
+      }
+      column.append(link,image(gap.target));return;
     }
     const pair=pairByClip.get(clip.id),link=el('div','column-link');pickable(link,i,`step ${i+1}`);
     link.append(el('div','column-arrow'),el('span','',`${clip.seconds} s`));
@@ -1292,10 +1393,9 @@ function chainColumn(start,clips,{gaps=new Map(),onTake,onPick}){
       for(const take of pair.takes){const o=el('option','',`Take ${take.take}`+(take===pair.preferred?' ★':''));o.value=take.id;pick.append(o);}
       pick.value=clip.id;pick.onchange=()=>onTake(i,pick.value);
       link.append(pick);
-    }else{
-      const whole=clip.piece&&clipById.get(clip.piece.clip);
-      link.append(el('span','',`Take ${clip.take}`+(whole?` · piece of take ${whole.take}`:'')));
-    }
+    }else if(clip.piece){
+      link.append(el('span','',`Piece of take ${clipById.get(clip.piece.clip)?.take??'?'} · frames ${clip.piece.start_frame}–${clip.piece.end_frame-1}`));
+    }else link.append(el('span','',`Take ${clip.take}`));
     const next=image(clip.target);pickable(next,i+1,i+1<clips.length?`step ${i+2}`:'the last step');
     column.append(link,next);
   });
@@ -1352,19 +1452,40 @@ function showBranchPair(p,playing=p?.preferred){
   if(playing){video=playOne($('#branch-preview'),playing);highlightPlaying(playing);}
   else $('#branch-preview').replaceChildren(el('p','muted',p.rendering?'The first take is rendering.':'The first take is queued.'));
   const onTheWay=[p.rendering?`${p.rendering} rendering`:'',p.queued?`${p.queued} queued`:''].filter(Boolean).join(' · ');
-  $('#branch-info').replaceChildren(el('span','eyebrow',[count(p.takes.length,'take','takes'),pairName(p),onTheWay].filter(Boolean).join(' · ').toUpperCase()));
+  const whole=p.trim&&clipById.get(p.trim);
+  const heading=p.trim?[`piece of take ${whole?.take??'?'}`,pairName(p),`frames ${playing.piece.start_frame}–${playing.piece.end_frame-1}`]
+    :[count(p.takes.length,'take','takes'),pairName(p),onTheWay];
+  $('#branch-info').replaceChildren(el('span','eyebrow',heading.filter(Boolean).join(' · ').toUpperCase()));
   if(playing)$('#branch-info').append(el('p','',playing.prompt));
   const actions=[];
   if(video&&playing.fps){frameClip=playing;actions.push(fromHere(playing,video));}
-  if(p.takes.length){
+  if(p.queued){
+    const queued=queueOrder(activeJobs).filter(j=>j.state==='queued'&&p.pending.some(c=>c.job_id===j.id));
+    const ahead=queueOrder(activeJobs).filter(j=>j.state==='queued').findIndex(j=>queued.some(q=>q.id===j.id));
+    if(ahead>0){
+      // Moved last to first, so the first of them ends up at the very front.
+      actions.push(actionButton(`⇡ Move queued ${p.queued===1?'take':'takes'} to front`,async()=>{
+        for(const j of [...queued].reverse())await api(`/jobs/${j.id}/front`,'POST');
+        await refreshJobs();showBranchPair(p,playing);
+      },`Start this connection's ${count(p.queued,'queued take','queued takes')} next, ahead of everything else waiting, as soon as the job running now finishes`));
+    }
+  }
+  if(p.trim){
+    $('#branch-info').append(el('p','muted','A piece of one take, between two of its cut points (a dotted line). It always plays that take\'s frames; New take makes a clip of its own between these images, drawn as a solid line beside it.'));
+    const grid=el('div','branch-grid');
+    grid.append(actionButton('New take ↗',()=>newTake(p,playing),'Open Generate to make a new clip between these two images, with this take\'s settings and a new seed. It is drawn as a solid line of its own beside this piece'),
+      actionButton('Build chain…',()=>startBuilder(p.source,[playing]),'Change to picking connections one at a time to build a chain: any direction, loops and repeats, with a take for each step'),
+      actionButton('View in gallery',async()=>openAsset(await api('/assets/'+p.trim)),'Open the whole take this piece is part of in the Gallery viewer'));
+    actions.push(grid);
+  }
+  else if(p.takes.length){
     $('#branch-info').append(pairLabelField(p),takeList(p,playing));
     const grid=el('div','branch-grid');
     grid.append(actionButton('▶ Play all takes',()=>playAllTakes(p),'Play every take of this connection one after another, looping'),
       actionButton('Open take gallery',()=>openTakeGallery(p),'Show every take in a grid to compare them, choose the preferred one, or delete several'),
       actionButton('New take ↗',()=>newTake(p,playing||p.preferred),'Open Generate to make another version between these two images, with this take\'s settings and a new seed'),
       actionButton('Build chain…',()=>startBuilder(p.source,[playing||p.preferred]),'Change to picking connections one at a time to build a chain: any direction, loops and repeats, with a take for each step'));
-    if(playing)grid.append(actionButton('View in gallery',async()=>openAsset(await api('/assets/'+(playing.piece?.clip||playing.id))),
-      playing.piece?'Open the whole take this piece is part of in the Gallery viewer':'Open this take in the Gallery viewer'));
+    if(playing)grid.append(actionButton('View in gallery',async()=>openAsset(await api('/assets/'+playing.id)),'Open this take in the Gallery viewer'));
     actions.push(grid);
   }
   $('#branch-actions').replaceChildren(...actions);
@@ -1387,15 +1508,13 @@ function takeList(p,playing){
   const list=el('div','take-list');
   for(const take of p.takes){
     const row=el('div','take-row'+(take===playing?' playing':''));
-    const whole=take.piece&&clipById.get(take.piece.clip);
-    const play=el('button','take-play',`Take ${take.take} · ${take.seconds} s${whole?` · piece of take ${whole.take}`:''}${take.seen===false?' · new':''} · ${take.prompt}`);play.type='button';play.title=take.prompt;
+    const play=el('button','take-play',`Take ${take.take} · ${take.seconds} s${take.seen===false?' · new':''} · ${take.prompt}`);play.type='button';play.title=take.prompt;
     play.onclick=()=>showBranchPair(p,take);
     const star=el('button','take-icon',take.preferred?'★':'☆');star.type='button';star.disabled=take.preferred;
     star.title=take.preferred?'The preferred take':'Make this the preferred take';star.setAttribute('aria-label',star.title);
     star.onclick=run(async()=>{await api('/branches/pairs','PUT',{clip_id:take.id,preferred:true});await reloadPair(p.key,take.id);});
     const remove=el('button','take-icon','🗑');remove.type='button';remove.title='Delete this take';remove.setAttribute('aria-label',`Delete take ${take.take}`);
     remove.onclick=run(async()=>{if(await deleteTakes([take]))await reloadPair(p.key,playing?.id);});
-    if(take.piece){remove.disabled=true;remove.title='A piece of a longer take has no delete of its own: remove its split (on the split image) or delete the whole take';}
     row.append(play,star,remove);list.append(row);
   }
   return list;
@@ -1939,11 +2058,14 @@ $('#mark-all-seen').onclick=run(async()=>{
 // ---- Splits: a take split at a frame keeps the take and adds two pieces through the frame's image (_plans/branches.md). ----
 // The frame a player shows, counted in its take's file from 0: what Split here and the from-here buttons use.
 function playerFrame(video,clip){return Math.max(0,Math.floor(video.currentTime*clip.fps+1e-6));}
-function lastFrame(video,clip){return Math.max(0,Math.round((video.duration||0)*clip.fps)-1);}
-// Steps one frame, pausing first. Aims at the middle of the frame so the browser shows that frame and no other.
+// A piece's first and last frames are its range's; a whole take's, the file's.
+function firstFrame(clip){return clip.piece?clip.piece.start_frame:0;}
+function lastFrame(video,clip){return clip.piece?clip.piece.end_frame-1:Math.max(0,Math.round((video.duration||0)*clip.fps)-1);}
+// Steps one frame, pausing first, within the clip (a piece's own frames). Aims at the middle of the frame so the browser
+// shows that frame and no other.
 function stepFrame(video,clip,by){
   video.pause();
-  const n=Math.min(Math.max(playerFrame(video,clip)+by,0),lastFrame(video,clip));
+  const n=Math.min(Math.max(playerFrame(video,clip)+by,firstFrame(clip)),lastFrame(video,clip));
   video.currentTime=(n+.5)/clip.fps;
 }
 document.addEventListener('keydown',e=>{

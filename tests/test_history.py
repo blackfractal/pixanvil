@@ -371,7 +371,7 @@ def test_splits_pieces_and_their_chains_round_trip(two):
     split=a.post('/api/branches/splits',headers=HEADERS,json={'clip_id':take['id'],'frame':20}).json()
     second=clip(app,a,start,end=split)
     a.put('/api/branches/pairs',headers=HEADERS,json={'clip_id':second['id'],'preferred':True})
-    a.post('/api/branches/chains',headers=HEADERS,json={'name':'Rejoined','clips':[f'piece:{split["id"]}:before',f'piece:{split["id"]}:after']})
+    a.post('/api/branches/chains',headers=HEADERS,json={'name':'Rejoined','clips':[f'piece:{take["id"]}:0-21',f'piece:{take["id"]}:20-48']})
     done=import_zip(b,export(a))
     assert done['stage']=='Done',done
     assert drawn(b,start['id'])==drawn(a,start['id'])

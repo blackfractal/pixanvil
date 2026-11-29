@@ -68,6 +68,9 @@ class Store:
             # A group's box (left, top, right, bottom, in saved positions), sized by the user; NULL until first drawn.
             if 'box' not in {r[1] for r in db.execute('PRAGMA table_info(branch_groups)')}:
                 db.execute('ALTER TABLE branch_groups ADD COLUMN box TEXT')
+            # When a queued job was moved to the front of the queue (_plans/queue.md); NULL if never.
+            if 'queue_first' not in {r[1] for r in db.execute('PRAGMA table_info(jobs)')}:
+                db.execute('ALTER TABLE jobs ADD COLUMN queue_first TEXT')
 
     @contextmanager
     def connect(self):
@@ -105,8 +108,17 @@ class Store:
             return [self.decode(r) for r in db.execute('SELECT * FROM jobs ORDER BY created DESC LIMIT ?', (limit,))]
 
     def active(self):
+        """Unfinished jobs in queue order: those already handed to ComfyUI, then queued jobs moved to the front (the most
+        recently moved first), then the other queued jobs in the order they were queued."""
         with self.connect() as db:
-            return [self.decode(r) for r in db.execute("SELECT * FROM jobs WHERE state IN ('queued','submitting','running','collecting','unknown') ORDER BY created")]
+            return [self.decode(r) for r in db.execute(
+                "SELECT * FROM jobs WHERE state IN ('queued','submitting','running','collecting','unknown') "
+                "ORDER BY state='queued', queue_first IS NULL, queue_first DESC, created")]
+
+    def move_to_front(self, job_id):
+        """Make a queued job the next to start. Returns whether it was queued (and so moved)."""
+        with self.connect() as db:
+            return db.execute("UPDATE jobs SET queue_first=? WHERE id=? AND state='queued'", (now(), job_id)).rowcount == 1
 
     def update_job(self, job_id, **values):
         if not set(values).issubset({'state','prompt_id','error','outputs','recipe','graph'}):

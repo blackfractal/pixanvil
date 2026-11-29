@@ -163,6 +163,21 @@ class Chain(BaseModel):
     clips: list[str] = Field(min_length=1, max_length=200)
 
 
+class ChainStep(BaseModel):
+    """A chain step as saved (branches.chain_steps), or just a clip id for a step of a chain being built."""
+    clip: str|None = Field(default=None, max_length=300)
+    start_key: str|None = Field(default=None, max_length=300)
+    end_key: str|None = Field(default=None, max_length=300)
+    take: str|None = Field(default=None, max_length=300)
+    start_frame: int|None = Field(default=None, ge=0)
+    end_frame: int|None = Field(default=None, ge=0)
+
+
+class ChainResolve(BaseModel):
+    tree: str = Field(min_length=1, max_length=300)
+    steps: list[ChainStep] = Field(max_length=200)
+
+
 class ChainChoices(BaseModel):
     choices: dict[str,Literal['copy','overwrite','skip']]
 
@@ -487,6 +502,14 @@ def make_app(state=None, worker=True, client_factory=Comfy):
             if not found: raise HTTPException(404,'Job not found')
             if found['state']!='queued': raise HTTPException(409,'Only locally queued jobs can be cancelled safely. Running ComfyUI work is shared.')
             store.update_job(job_id,state='cancelled',error=None)
+        return store.job(job_id)
+
+    @app.post('/api/jobs/{job_id}/front')
+    def move_to_front(job_id:str):
+        """Move a queued job to the front of the queue: it starts next, after the job running now."""
+        with engine.lock:
+            if not store.job(job_id): raise HTTPException(404,'Job not found')
+            if not store.move_to_front(job_id): raise HTTPException(409,'Only a job still waiting in the queue can be moved to the front; this one has already started.')
         return store.job(job_id)
 
     @app.post('/api/jobs/{job_id}/abandon')
@@ -1080,6 +1103,15 @@ def make_app(state=None, worker=True, client_factory=Comfy):
         store.add_asset({'id':asset_id,'job_id':None,'root':str(root),'path':str(path.relative_to(root)),
                          'thumbnail':str(thumb.relative_to(root)),'recipe':recipe,'width':width,'height':height})
         return store.asset(asset_id)
+
+    @app.post('/api/branches/resolve')
+    def resolve_chain(value:ChainResolve):
+        """Chain steps as they play in the tree now (branches.resolve_steps), for a chain opened from anywhere or one open
+        in the chain builder while the tree changed."""
+        nodes,trees=branch_graph()
+        tree=branches.find_tree(trees,value.tree)
+        if not tree: raise HTTPException(404,'Not in Branches')
+        return branches.resolve_steps(tree,nodes,[s.model_dump(exclude_none=True) for s in value.steps])
 
     @app.get('/api/branches/{item_id}')
     def branch_tree(item_id:str):

@@ -24,6 +24,28 @@ def split_asset_id(clip_id, frame):
     return f'frame-{clip_id}-at{int(frame)}'
 
 
+def parse_split_asset_id(asset_id):
+    """(take id, frame) for an id made by split_asset_id, otherwise None."""
+    if not asset_id.startswith('frame-'):
+        return None
+    take, _, frame = asset_id[len('frame-'):].rpartition('-at')
+    return (take, int(frame)) if take and frame.isdigit() else None
+
+
+def piece_id(take_id, start_frame, end_frame):
+    """A piece's id: its take and frame range. It changes exactly when a cut lands inside the piece."""
+    return f'piece:{take_id}:{start_frame}-{end_frame}'
+
+
+def parse_piece_id(clip_id):
+    """(take id, start frame, end frame) for an id made by piece_id, otherwise None."""
+    if not clip_id or not clip_id.startswith('piece:'):
+        return None
+    take, _, frames = clip_id[len('piece:'):].rpartition(':')
+    low, _, high = frames.partition('-')
+    return (take, int(low), int(high)) if take and low.isdigit() and high.isdigit() else None
+
+
 def frame_of(asset):
     """'first' or 'last' for an image saved from a clip's frame, the frame's number for a split, otherwise None.
 
@@ -131,20 +153,28 @@ def build(assets, active_jobs, added, has_last_frame):
                 'seen': clip.get('seen') is not None, 'file': f'/api/assets/{clip["id"]}/file'}
         clips.append(made | {'id': clip['id'], 'source': start_id, 'target': target_id, 'seconds': clip_seconds(recipe),
                              'created': clip['created'], 'thumbnail': f'/api/assets/{clip["id"]}/thumbnail'})
-        # Each split adds two pieces of the whole take, through the split's image: start to F, and F to the end.
-        # A piece is the take's file played over a frame range; F is the last frame of one and the first of the other.
-        for split in sorted(splits.get(clip['id'], []), key=lambda s: s['recipe']['frame']):
-            r = split['recipe']
-            frame, fps, total = r['frame'], r['fps'], r['clip_frames']
-            middle = real(split)
-            nodes[middle]['split'] = {'clip': clip['id'], 'frame': frame, 'frames': total, 'fps': fps}
-            for side, source, target, low, high in (('before', start_id, middle, 0, frame+1), ('after', middle, target_id, frame, total)):
+        # The trim path: a take's cut points (splits) cut it into pieces, one between each pair of neighbouring cut points,
+        # the take's own start and end included. A piece is the take's file played over a frame range [low, high); the
+        # cut frame is the last frame of one piece and the first of the next, as at any join.
+        cuts = sorted(splits.get(clip['id'], []), key=lambda s: s['recipe']['frame'])
+        if cuts:
+            # Every split of a take was probed from the same file, so the latest reading speaks for all of them.
+            fps, total = cuts[-1]['recipe']['fps'], cuts[-1]['recipe']['clip_frames']
+            points = [(start_id, 0, None)]
+            for split in cuts:
+                frame = split['recipe']['frame']
+                middle = real(split)
+                nodes[middle]['split'] = {'clip': clip['id'], 'frame': frame, 'frames': total, 'fps': fps}
+                points.append((middle, frame, split))
+            points.append((target_id, total-1, None))
+            for (source, low, opening), (target, high, _) in zip(points, points[1:]):
                 clips.append(made | {
-                    'id': f'piece:{split["id"]}:{side}', 'source': source, 'target': target, 'created': split['created'],
-                    'seconds': round((high-low)/fps, 1), 'fps': fps,
-                    'thumbnail': f'/api/assets/{clip["id"] if side == "before" else split["id"]}/thumbnail',
-                    'piece': {'clip': clip['id'], 'split': split['id'], 'start_frame': low, 'end_frame': high,
-                              'start': low/fps, 'end': high/fps}})
+                    'id': piece_id(clip['id'], low, high+1), 'source': source, 'target': target,
+                    'created': opening['created'] if opening else cuts[0]['created'],
+                    'seconds': round((high+1-low)/fps, 1), 'fps': fps,
+                    'thumbnail': f'/api/assets/{opening["id"] if opening else clip["id"]}/thumbnail',
+                    'piece': {'clip': clip['id'], 'start_frame': low, 'end_frame': high+1,
+                              'start': low/fps, 'end': (high+1)/fps}})
 
     # Clips still on their way are drawn dashed, ending at a placeholder until they finish.
     for job in active_jobs:
@@ -222,6 +252,10 @@ def mark_takes(nodes, clips, pairs, numbers, highest):
     pending ones included, carries the pair's label choice."""
     groups, new = {}, []
     for clip in clips:
+        # A trim path piece is a connection of its own (drawn dotted): one piece, frozen to its take, never numbered.
+        if clip.get('piece'):
+            clip.update(take=1, takes=1, preferred=True, pair_label_mode='stats', pair_label='')
+            continue
         groups.setdefault((clip['source'], clip['target']), []).append(clip)
     for group in groups.values():
         takes = sorted((c for c in group if not c['pending']), key=lambda c: (c['created'], c['id']))
@@ -251,6 +285,13 @@ def name_key(tree, nodes, names):
     return next((label_key(n) for n in ordered if label_key(n) in names), label_key(tree['root']))
 
 
+def connection(clip):
+    """Which connection a clip is drawn on: true takes share one per pair of nodes (solid), and each trim path piece
+    is its own (dotted), so the same two nodes can have both."""
+    piece = clip.get('piece')
+    return (clip['source'], clip['target'], piece['clip'] if piece else None)
+
+
 def summary(tree, nodes, names):
     # Pieces are parts of takes already counted, so clips and footage count whole takes only.
     finished = [c for c in tree['clips'] if not c['pending'] and not c.get('piece')]
@@ -258,7 +299,7 @@ def summary(tree, nodes, names):
             'thumbnail': tree['root']['thumbnail'], 'nodes': sum(1 for n in tree['nodes'] if nodes[n]['kind'] != 'pending'),
             'clips': len(finished), 'pending': sum(1 for c in tree['clips'] if c['pending']),
             'unseen': sum(1 for c in finished if not c['seen']),
-            'connections': len({(c['source'], c['target']) for c in tree['clips'] if not c['pending']}),
+            'connections': len({connection(c) for c in tree['clips'] if not c['pending']}),
             'seconds': round(sum(c['seconds'] or 0 for c in finished), 1),
             'updated': max([nodes[n]['created'] for n in tree['nodes']]+[c['created'] for c in tree['clips']])}
 
@@ -305,11 +346,61 @@ def chain_steps(tree, nodes, clip_ids):
 
 
 def tree_chains(tree, nodes, chains):
-    """The saved chains that belong to a tree: those with a clip or an image in it, even after some were deleted."""
+    """The saved chains that belong to a tree: those with a clip or an image in it, even after some were deleted. Each
+    carries `resolved`, its steps as they play now (resolve_steps)."""
     clip_ids = {c['id'] for c in tree['clips']}
     keys = {label_key(nodes[n]) for n in tree['nodes']} - {None}
-    return [c for c in chains
+    return [c | {'resolved': resolve_steps(tree, nodes, c['steps'])} for c in chains
             if any(s['clip'] in clip_ids or s.get('start_key') in keys or s.get('end_key') in keys for s in c['steps'])]
+
+
+def resolve_steps(tree, nodes, steps):
+    """Saved chain steps as they play now. The one rule for reading a chain (opening it, listing it, a chain open in the
+    builder when the tree changes): returns `{'steps': [...], 'notes': [...], 'cut'}`, each step `{'clip', 'from'}` with
+    `from` the index of the saved step it came from, or a gap `{'clip': None, 'from', 'source', 'target', 'piece'}`.
+
+    - A step whose clip is still in the tree stays as it is.
+    - A piece step (a fixed range of one take: its saved `take`, `start_frame` and `end_frame`, or those read from its
+      id) becomes that take's own pieces across the range, as cuts made since have divided it. Never another clip
+      between the same images, since that would change footage chosen on purpose: with the take gone it is a gap.
+    - A whole take that was deleted is replaced by the preferred take between the same two images, else a gap.
+    Steps from the first one that cannot be placed at all (its images are no longer in this tree) are left out, with a
+    note, and `cut` is true."""
+    clips = {c['id']: c for c in tree['clips'] if not c['pending']}
+    by_key = {label_key(nodes[n]): n for n in tree['nodes'] if label_key(nodes[n])}
+    result, notes, cut = [], [], False
+    for index, step in enumerate(steps):
+        if step.get('clip') in clips:
+            result.append({'clip': step['clip'], 'from': index})
+            continue
+        parsed = parse_piece_id(step.get('clip'))
+        take = step.get('take') or (parsed and parsed[0])
+        if take:
+            low = step['start_frame'] if 'start_frame' in step else parsed[1]
+            high = step['end_frame'] if 'end_frame' in step else parsed[2]
+            pieces = sorted((c for c in clips.values() if (c.get('piece') or {}).get('clip') == take
+                             and low <= c['piece']['start_frame'] and c['piece']['end_frame'] <= high),
+                            key=lambda c: c['piece']['start_frame'])
+            # The pieces must cover the range exactly, each starting on the frame the one before ends on.
+            joined = [p['piece'] for p in pieces]
+            if joined and joined[0]['start_frame'] == low and joined[-1]['end_frame'] == high and all(
+                    b['start_frame'] == a['end_frame']-1 for a, b in zip(joined, joined[1:])):
+                result.extend({'clip': p['id'], 'from': index} for p in pieces)
+                continue
+        source, target = by_key.get(step.get('start_key')), by_key.get(step.get('end_key'))
+        if not source or not target:
+            notes.append(f"Steps {index+1} to {len(steps)} could not be opened: step {index+1}'s clip was deleted and its images are no longer in this tree.")
+            cut = True
+            break
+        if not take:
+            takes = [c for c in clips.values() if c['source'] == source and c['target'] == target and not c.get('piece')]
+            preferred = next((c for c in takes if c.get('preferred')), None)
+            if preferred:
+                result.append({'clip': preferred['id'], 'from': index})
+                notes.append(f"Step {index+1}'s take was deleted, so it uses take {preferred['take']} instead.")
+                continue
+        result.append({'clip': None, 'from': index, 'source': source, 'target': target, 'piece': bool(take)})
+    return {'steps': result, 'notes': notes, 'cut': cut}
 
 
 def keyframe_names(tree, nodes):
@@ -344,7 +435,8 @@ def plan_export(tree, nodes, selected, labels):
             name, count = f'{base}-{count}', count+1
         used.add(name.lower())
         names[node['id']] = name
-    images, clips, skipped = [], [], []
+    images, clips, skipped, clip_names = [], [], [], set()
+    takes = {c['id']: c for c in tree['clips']}
     for node in in_tree:
         if node['id'] not in selected:
             continue
@@ -359,8 +451,20 @@ def plan_export(tree, nodes, selected, labels):
         if clip['pending']:
             skipped.append({'id': clip['id'], 'reason': 'still rendering'})
             continue
-        suffix = '' if clip['preferred'] else f'-take{clip["take"]}'
-        clips.append((clip, f'{names[clip["source"]]}-{names[clip["target"]]}{suffix}'))
+        piece = clip.get('piece')
+        if piece:
+            # A trim piece shares its two images with any true take between them: it is named after its take and frames.
+            whole = takes.get(piece['clip'], {}).get('take', '')
+            suffix = f'-piece-take{whole}-f{piece["start_frame"]}-{piece["end_frame"]-1}'
+        else:
+            suffix = '' if clip['preferred'] else f'-take{clip["take"]}'
+        base = f'{names[clip["source"]]}-{names[clip["target"]]}{suffix}'
+        # Never two clips under one file name, whatever the names above come to.
+        name, count = base, 2
+        while name.lower() in clip_names:
+            name, count = f'{base}-{count}', count+1
+        clip_names.add(name.lower())
+        clips.append((clip, name))
     graph = {
         'nodes': [{'id': n['id'], 'label': shown[n['id']], 'file': f'images/{name}.png',
                    'prompt': n['prompt']} for n, name in images],
@@ -368,17 +472,20 @@ def plan_export(tree, nodes, selected, labels):
                    'from_label': shown[c['source']], 'to_label': shown[c['target']],
                    'file': f'clips/{name}.mp4', 'seconds': c['seconds'], 'prompt': c['prompt'],
                    'take': c['take'], 'takes': c['takes'], 'preferred': c['preferred'],
-                   'connection_label': c['pair_label'] if c['pair_label_mode'] == 'custom' else ''} for c, name in clips],
+                   'connection_label': c['pair_label'] if c['pair_label_mode'] == 'custom' else '',
+                   **({'piece': {'take_clip': c['piece']['clip'], 'start_frame': c['piece']['start_frame'],
+                                 'end_frame': c['piece']['end_frame']}} if c.get('piece') else {})} for c, name in clips],
         'skipped': skipped,
     }
     return images, clips, graph
 
 
 def split_users(split_id, clips, chains):
-    """What keeps a split from being removed: clips and jobs that start or end on its image, other than its own two
-    pieces, and saved chains through it. Returns readable reasons; none means it can be removed."""
+    """What keeps a split from being removed: clips and jobs that start or end on its image, other than its take's own
+    pieces on either side of it, and saved chains through it. Returns readable reasons; none means it can be removed."""
+    take = (parse_split_asset_id(split_id) or (None,))[0]
     users = [c for c in clips if split_id in (c.get('source_key'), c.get('target_key'))
-             and (c.get('piece') or {}).get('split') != split_id]
+             and (c.get('piece') or {}).get('clip') != take]
     reasons = []
     finished = sum(1 for c in users if not c['pending'])
     if finished:

@@ -1,4 +1,5 @@
 import io
+import json
 from pathlib import Path
 
 import pytest
@@ -475,7 +476,7 @@ def test_split_keeps_the_take_and_adds_two_piece_take_sets(setup):
     assert client.post('/api/branches/splits',headers=HEADERS,json={'clip_id':take['id'],'frame':20}).json()['id']==split['id']
     found=tree(client,a['id'])
     clips={c['id']:c for c in found['clips']}
-    before,after=clips[f'piece:{split["id"]}:before'],clips[f'piece:{split["id"]}:after']
+    before,after=clips[f'piece:{take["id"]}:0-21'],clips[f'piece:{take["id"]}:20-48']
     assert clips[take['id']]['source']==a['id'] and clips[take['id']]['target']==b['id']
     assert (before['source'],before['target'],after['source'],after['target'])==(a['id'],split['id'],split['id'],b['id'])
     assert (before['piece']['start_frame'],before['piece']['end_frame'],after['piece']['start_frame'],after['piece']['end_frame'])==(0,21,20,48)
@@ -497,7 +498,7 @@ def test_pieces_join_and_export_as_frame_ranges(setup):
     import zipfile
     app,client,a,b,take=split_setup(setup)
     split=client.post('/api/branches/splits',headers=HEADERS,json={'clip_id':take['id'],'frame':20}).json()
-    pieces=[f'piece:{split["id"]}:before',f'piece:{split["id"]}:after']
+    pieces=[f'piece:{take["id"]}:0-21',f'piece:{take["id"]}:20-48']
     joined=client.post('/api/branches/sequence',headers=HEADERS,json={'clips':pieces})
     assert joined.status_code==201,joined.text
     made=sequence.probe(Path(joined.json()['root'])/joined.json()['path'])
@@ -540,7 +541,7 @@ def test_a_split_in_use_cannot_be_deleted_from_the_gallery_either(setup):
 def test_saved_chains_through_pieces_keep_the_take_and_frames(setup):
     app,client,a,b,take=split_setup(setup)
     split=client.post('/api/branches/splits',headers=HEADERS,json={'clip_id':take['id'],'frame':20}).json()
-    pieces=[f'piece:{split["id"]}:before',f'piece:{split["id"]}:after']
+    pieces=[f'piece:{take["id"]}:0-21',f'piece:{take["id"]}:20-48']
     saved=client.post('/api/branches/chains',headers=HEADERS,json={'name':'Rejoined','clips':pieces}).json()
     assert saved['steps']==[
         {'clip':pieces[0],'start_key':a['id'],'end_key':split['id'],'take':take['id'],'start_frame':0,'end_frame':21},
@@ -617,4 +618,164 @@ def test_frame_numbers_use_the_files_frame_rate_not_the_recipes(setup):
     split=client.post('/api/branches/splits',headers=HEADERS,json={'clip_id':take['id'],'frame':20}).json()
     clips={c['id']:c for c in tree(client,a['id'])['clips']}
     assert clips[take['id']]['fps']==24
-    assert clips[f'piece:{split["id"]}:before']['fps']==clips[f'piece:{split["id"]}:after']['fps']==24
+    assert clips[f'piece:{take["id"]}:0-21']['fps']==clips[f'piece:{take["id"]}:20-48']['fps']==24
+
+
+# ---- Split paths: pieces between neighbouring cut points (_plans/branches.md, "Split paths"). ----
+def split_at(client,take,*frames):
+    return [client.post('/api/branches/splits',headers=HEADERS,json={'clip_id':take['id'],'frame':f}).json() for f in frames]
+
+
+def pieces_of(found,take):
+    return sorted(((c['piece']['start_frame'],c['piece']['end_frame']),c['source'],c['target'])
+                  for c in found['clips'] if (c.get('piece') or {}).get('clip')==take['id'])
+
+
+def test_cuts_divide_a_take_into_neighbouring_pieces(setup):
+    app,client,a,b,take=split_setup(setup)
+    f1,f2=split_at(client,take,20,30)
+    found=tree(client,a['id'])
+    assert pieces_of(found,take)==[((0,21),a['id'],f1['id']),((20,31),f1['id'],f2['id']),((30,48),f2['id'],b['id'])]
+    # The whole take stays; each piece is a connection of its own.
+    listed=client.get('/api/branches').json()['items'][0]
+    assert (listed['clips'],listed['connections'])==(1,4)
+    split_at(client,take,5,40)
+    ranges=[r for r,_,_ in pieces_of(tree(client,a['id']),take)]
+    assert ranges==[(0,6),(5,21),(20,31),(30,41),(40,48)]
+    assert tree(client,a['id'])['connections']==6
+
+
+def test_a_chain_through_a_piece_follows_a_new_cut_and_plays_the_same_frames(setup):
+    from pixanvil_app import sequence
+    app,client,a,b,take=split_setup(setup)
+    f1,=split_at(client,take,20)
+    after=f'piece:{take["id"]}:20-48'
+    saved=client.post('/api/branches/chains',headers=HEADERS,json={'name':'Tail','clips':[after]}).json()
+    # A true take between the same images as the new pieces must not be picked up by the chain.
+    f2,=split_at(client,take,30)
+    other=clip(app,client,f1,end=f2)
+    chain=next(c for c in tree(client,a['id'])['chains'] if c['id']==saved['id'])
+    resolved=[s['clip'] for s in chain['resolved']['steps']]
+    assert resolved==[f'piece:{take["id"]}:20-31',f'piece:{take["id"]}:30-48'] and other['id'] not in resolved
+    assert chain['resolved']['notes']==[]
+    # The same rule answers for steps sent from the page (a chain open in the builder, or from a joined video).
+    sent=client.post('/api/branches/resolve',headers=HEADERS,json={'tree':a['id'],'steps':[{'clip':after}]}).json()
+    assert [s['clip'] for s in sent['steps']]==resolved and {s['from'] for s in sent['steps']}=={0}
+    # 11 frames, then 18 less the repeated frame 30: the same 28 frames as the piece before the cut.
+    joined=client.post('/api/branches/sequence',headers=HEADERS,json={'clips':resolved}).json()
+    assert abs(sequence.probe(Path(joined['root'])/joined['path']).seconds-28/24)<0.1
+
+
+def test_a_chain_saved_with_the_old_piece_ids_still_resolves(setup):
+    app,client,a,b,take=split_setup(setup)
+    f1,=split_at(client,take,20)
+    old=[{'clip':f'piece:{f1["id"]}:before','start_key':a['id'],'end_key':f1['id'],'take':take['id'],'start_frame':0,'end_frame':21},
+         {'clip':f'piece:{f1["id"]}:after','start_key':f1['id'],'end_key':b['id'],'take':take['id'],'start_frame':20,'end_frame':48}]
+    sent=client.post('/api/branches/resolve',headers=HEADERS,json={'tree':a['id'],'steps':old}).json()
+    assert [(s['clip'],s['from']) for s in sent['steps']]==[(f'piece:{take["id"]}:0-21',0),(f'piece:{take["id"]}:20-48',1)]
+
+
+def test_a_piece_step_whose_take_is_deleted_is_a_gap(setup):
+    app,client,a,b,take=split_setup(setup)
+    f1,=split_at(client,take,20)
+    clip(app,client,f1)
+    other=clip(app,client,a,end=f1)
+    steps=[{'clip':f'piece:{take["id"]}:0-21','start_key':a['id'],'end_key':f1['id'],'take':take['id'],'start_frame':0,'end_frame':21}]
+    assert client.delete('/api/assets/'+take['id'],headers=HEADERS).status_code==200
+    sent=client.post('/api/branches/resolve',headers=HEADERS,json={'tree':a['id'],'steps':steps}).json()
+    # Not the true take between a and the cut image: that would change footage chosen on purpose.
+    assert sent['steps']==[{'clip':None,'from':0,'source':a['id'],'target':f1['id'],'piece':True}]
+    # A deleted whole take still falls back to another take between the same images.
+    whole=[{'clip':'gone','start_key':a['id'],'end_key':f1['id']}]
+    assert client.post('/api/branches/resolve',headers=HEADERS,json={'tree':a['id'],'steps':whole}).json()['steps']==[{'clip':other['id'],'from':0}]
+
+
+def test_each_take_has_its_own_trim_path(setup):
+    app,client,a,b,take=split_setup(setup)
+    second=clip(app,client,a,end=b)
+    real_video(Path(second['root'])/second['path'],seconds=2)
+    f,=split_at(client,take,20)
+    g,=split_at(client,second,30)
+    found=tree(client,a['id'])
+    assert pieces_of(found,take)==[((0,21),a['id'],f['id']),((20,48),f['id'],b['id'])]
+    assert pieces_of(found,second)==[((0,31),a['id'],g['id']),((30,48),g['id'],b['id'])]
+    # The two takes stay one switchable connection; each path is its own.
+    whole=[c for c in found['clips'] if not c.get('piece')]
+    assert sorted(c['take'] for c in whole)==[1,2] and found['connections']==5
+
+
+def test_a_true_take_between_cut_points_is_a_second_connection(setup):
+    app,client,a,b,take=split_setup(setup)
+    f,=split_at(client,take,20)
+    new=clip(app,client,a,end=f)
+    found=tree(client,a['id'])
+    between=[c for c in found['clips'] if c['source']==a['id'] and c['target']==f['id']]
+    assert sorted(bool(c.get('piece')) for c in between)==[False,True]
+    made=next(c for c in between if c['id']==new['id'])
+    assert (made['take'],made['takes'],made['preferred'])==(1,1,True)
+    assert found['connections']==4
+    # The cut point is used by the new take now, so it cannot be removed.
+    assert next(n for n in found['nodes'] if n['id']==f['id'])['split']['in_use']==['1 clip starts or ends on it']
+
+
+def loop_setup(setup):
+    """A real 2 s, 48-frame loop take from a back to a."""
+    app,client=setup
+    a=add_image(client,(20,60,120),'a')
+    loop=clip(app,client,a,end=a)
+    real_video(Path(loop['root'])/loop['path'],seconds=2)
+    return app,client,a,loop
+
+
+def test_four_lines_between_two_images_with_a_cut_loop(setup):
+    app,client,a,loop=loop_setup(setup)
+    f,=split_at(client,loop,20)
+    clip(app,client,a,end=f); clip(app,client,f,end=a)
+    found=tree(client,a['id'])
+    between=[c for c in found['clips'] if {c['source'],c['target']}=={a['id'],f['id']}]
+    kinds=sorted((c['source']==a['id'],bool(c.get('piece'))) for c in between)
+    assert kinds==[(False,False),(False,True),(True,False),(True,True)]
+    # Four connections between a and f, plus the loop itself.
+    assert found['connections']==5
+
+
+def test_a_chain_across_a_loop_seam_plays_the_end_then_the_start(setup):
+    from pixanvil_app import sequence
+    app,client,a,loop=loop_setup(setup)
+    split_at(client,loop,20,30)
+    steps=[f'piece:{loop["id"]}:20-31',f'piece:{loop["id"]}:30-48',f'piece:{loop["id"]}:0-21']
+    saved=client.post('/api/branches/chains',headers=HEADERS,json={'name':'Around','clips':steps})
+    assert saved.status_code==201,saved.text
+    assert [(s['start_frame'],s['end_frame']) for s in saved.json()['steps']]==[(20,31),(30,48),(0,21)]
+    # Three ranges, never merged: 11 + 17 + 20 frames (each join drops its repeated first frame).
+    joined=client.post('/api/branches/sequence',headers=HEADERS,json={'clips':steps}).json()
+    assert abs(sequence.probe(Path(joined['root'])/joined['path']).seconds-48/24)<0.1
+
+
+def test_a_chain_can_visit_a_connection_twice_with_different_takes(setup):
+    app,client,a,b,take=split_setup(setup)
+    second=clip(app,client,a,end=b)
+    back=clip(app,client,b,end=a)
+    saved=client.post('/api/branches/chains',headers=HEADERS,json={'name':'Twice','clips':[take['id'],back['id'],second['id']]})
+    assert saved.status_code==201,saved.text
+    assert [s['clip'] for s in saved.json()['steps']]==[take['id'],back['id'],second['id']]
+    chain=next(c for c in tree(client,a['id'])['chains'] if c['name']=='Twice')
+    assert [s['clip'] for s in chain['resolved']['steps']]==[take['id'],back['id'],second['id']]
+
+
+def test_export_selected_names_a_piece_apart_from_a_true_take_between_the_same_images(setup):
+    import zipfile
+    app,client,a,b,take=split_setup(setup)
+    f,=split_at(client,take,20)
+    new=clip(app,client,a,end=f)
+    piece=f'piece:{take["id"]}:0-21'
+    response=client.post('/api/branches/export',headers=HEADERS,json={'items':[new['id'],piece]})
+    assert response.status_code==200,response.text
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        names=[n for n in archive.namelist() if n.startswith('clips/')]
+        graph=json.loads(archive.read('graph.json'))
+    # Two clips, two files: the piece is named after its take and frames.
+    assert len(names)==len(set(names))==2
+    files={c['id']:c['file'] for c in graph['clips']}
+    assert files[new['id']]!=files[piece] and files[piece].endswith('-piece-take1-f0-20.mp4')
+    assert next(c for c in graph['clips'] if c['id']==piece)['piece']=={'take_clip':take['id'],'start_frame':0,'end_frame':21}

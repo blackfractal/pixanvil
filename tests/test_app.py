@@ -112,6 +112,26 @@ def test_queued_cancel_never_submits(app):
     assert not Fake.submitted
 
 
+def test_move_to_front_starts_a_queued_job_next(app):
+    first,second,third=submit(app)[0],submit(app)[0],submit(app)[0]
+    with TestClient(app) as client:
+        assert client.post('/api/jobs/'+third['id']+'/front',headers=HEADERS).status_code==200
+        moved=client.post('/api/jobs/'+second['id']+'/front',headers=HEADERS).json()
+    # Its time queued is history and stays; only its place in the queue changes.
+    assert moved['created']==second['created'] and moved['queue_first']
+    # The last one moved goes first, then the one moved before it, then the rest in the order queued.
+    assert [j['id'] for j in app.state.store.active()]==[second['id'],third['id'],first['id']]
+    app.state.engine.tick()
+    assert Fake.submitted==[second['id']]
+
+
+def test_move_to_front_refuses_a_started_job(app):
+    job=submit(app)[0]; app.state.engine.tick()
+    with TestClient(app) as client:
+        assert client.post('/api/jobs/'+job['id']+'/front',headers=HEADERS).status_code==409
+        assert client.post('/api/jobs/nope/front',headers=HEADERS).status_code==404
+
+
 def test_running_cancel_refused(app):
     job=submit(app)[0]; app.state.engine.tick()
     with TestClient(app) as client:
