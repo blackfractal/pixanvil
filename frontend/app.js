@@ -31,7 +31,10 @@ let editingJob=null,editLocked=false,stashedDraft=null;
 const profiles=['fast','balanced','quality','maximum'];
 const titles={gallery:'Your image collection',live:'Watch it take shape',generate:'Give an idea its shape',branches:'Shots that keep going',history:'Every step, remembered',settings:'Make yourself at home'};
 async function api(path,method='GET',body){const options={method,headers:{'X-PixAnvil':'local'}};if(body instanceof FormData)options.body=body;else if(body!==undefined){options.headers['Content-Type']='application/json';options.body=JSON.stringify(body);}const r=await fetch('/api'+path,options);const data=await r.json();if(!r.ok)throw new Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail));return data;}
-function notice(message){$('#notice').hidden=!message;$('#notice').textContent=message;}
+function notice(message,action=null){
+  const box=$('#notice');box.hidden=!message;box.textContent=message;
+  if(message&&action){const b=el('button','quiet',action.label);b.type='button';b.title=action.title||'';b.onclick=action.onClick;box.append(' ',b);}
+}
 function run(fn){return async(...args)=>{try{await fn(...args);}catch(e){notice(e.message);}};}
 function tab(name){if(!titles[name])name='gallery';
   if(name==='live'&&latestAsset)markSeen([latestAsset]);
@@ -309,7 +312,21 @@ async function openGalleryGroup(group){
   const found=await load();
   if(found.length)openSetViewer(view(found));
 }
-async function refreshGallery(append=false){if(!append)offset=0;const response=await api(`/assets?limit=48&offset=${offset}&favorites=${favorites}&group=${galleryGroup}&q=${encodeURIComponent($('#search').value)}`);total=response.total;assets=append?[...assets,...response.items]:response.items;offset=assets.length;$('#image-count').textContent=`${total} ${galleryGroup?'card':'image'}${total===1?'':'s'}`;$('#empty-gallery').hidden=total>0;$('#load-more').hidden=offset>=total;const grid=$('#gallery-grid');grid.replaceChildren();for(const a of assets){const card=el('button','card');card.setAttribute('aria-label',a.recipe.prompt);const imgWrap=el('div','card-image');const img=el('img');img.src=`/api/assets/${a.id}/thumbnail`;img.alt=a.recipe.prompt;img.loading='lazy';imgWrap.append(img);if(a.favorite)imgWrap.append(el('span','heart','♥'));if(isVideo(a))imgWrap.append(el('span','play',`▶ ${clipSeconds(a.recipe)}s`));const stack=a.group?.count>1;card.dataset.assetId=a.id;const fresh=a.group?a.group.unseen:a.seen?0:1;if(fresh){card.classList.add('unseen');imgWrap.append(el('span','new-badge',stack?`${fresh} new`:'New'));}if(a.group)card.dataset.groupKey=a.group.key;if(stack){card.classList.add('stack');imgWrap.append(el('span','stack-count',`×${a.group.count}`));card.setAttribute('aria-label',`${a.group.kind==='batch'?'Batch':'Take set'} of ${a.group.count}: ${a.recipe.prompt}`);}const text=el('div','card-text');text.append(el('strong','',a.recipe.prompt),el('span','',`${a.width} × ${a.height}`));card.append(imgWrap,text,el('small','',`${a.recipe.workflow} / ${new Date(a.created).toLocaleDateString()}`));card.onclick=stack?run(()=>openGalleryGroup(a.group)):()=>openAsset(a);grid.append(card);}renderPending();run(refreshUnseen)();if(!favorites&&!$('#search').value){if(assets.length)showLatest(assets[0]);else if(latestId===''){$('#latest-preview').replaceChildren(...latestPlaceholder.map(n=>n.cloneNode(true)));$('#latest-caption').textContent='';}}}
+// Every gallery item loaded so far, failed jobs included, in the order shown (Store.assets with failed=true).
+let galleryItems=[];
+async function refreshGallery(append=false){if(!append)offset=0;const response=await api(`/assets?limit=48&offset=${offset}&favorites=${favorites}&group=${galleryGroup}&failed=true&q=${encodeURIComponent($('#search').value)}`);total=response.total;galleryItems=append?[...galleryItems,...response.items]:response.items;assets=galleryItems.filter(a=>a.kind!=='failed');offset=galleryItems.length;const failedCount=response.failed||0,shown=total-failedCount;$('#image-count').textContent=`${shown} ${galleryGroup?'card':'image'}${shown===1?'':'s'}`+(failedCount?` · ${failedCount} failed`:'');$('#empty-gallery').hidden=total>0;$('#load-more').hidden=offset>=total;const grid=$('#gallery-grid');grid.replaceChildren();for(const a of galleryItems){if(a.kind==='failed'){grid.append(failedCard(a));continue;}const card=el('button','card');card.setAttribute('aria-label',a.recipe.prompt);const imgWrap=el('div','card-image');const img=el('img');img.src=`/api/assets/${a.id}/thumbnail`;img.alt=a.recipe.prompt;img.loading='lazy';imgWrap.append(img);if(a.favorite)imgWrap.append(el('span','heart','♥'));if(isVideo(a))imgWrap.append(el('span','play',`▶ ${clipSeconds(a.recipe)}s`));const stack=a.group?.count>1;card.dataset.assetId=a.id;const fresh=a.group?a.group.unseen:a.seen?0:1;if(fresh){card.classList.add('unseen');imgWrap.append(el('span','new-badge',stack?`${fresh} new`:'New'));}if(a.group)card.dataset.groupKey=a.group.key;if(stack){card.classList.add('stack');imgWrap.append(el('span','stack-count',`×${a.group.count}`));card.setAttribute('aria-label',`${a.group.kind==='batch'?'Batch':'Take set'} of ${a.group.count}: ${a.recipe.prompt}`);}const text=el('div','card-text');text.append(el('strong','',a.recipe.prompt),el('span','',`${a.width} × ${a.height}`));card.append(imgWrap,text,el('small','',`${a.recipe.workflow} / ${new Date(a.created).toLocaleDateString()}`));card.onclick=stack?run(()=>openGalleryGroup(a.group)):()=>openAsset(a);grid.append(card);}renderPending();run(refreshUnseen)();if(!favorites&&!$('#search').value){if(assets.length)showLatest(assets[0]);else if(latestId===''){$('#latest-preview').replaceChildren(...latestPlaceholder.map(n=>n.cloneNode(true)));$('#latest-caption').textContent='';}}}
+// A failed job's card: the start image it showed while queued, dimmed, with a red cross (a dark tile when it had no
+// image). It stays until the job is deleted; clicking it opens the job's details, with its error, Reuse settings and Delete.
+function failedCard(item){
+  const j=item.job,r=j.recipe,card=el('button','card failed'),frame=el('div','card-image'),source=r.source_asset_id||r.end_asset_id;
+  card.setAttribute('aria-label','Failed job: '+r.prompt);card.dataset.jobId=j.id;card.title=(j.error||'Failed').split('\n')[0];
+  if(source){const img=el('img');img.src=`/api/assets/${source}/thumbnail`;img.alt='';img.loading='lazy';img.onerror=()=>img.remove();frame.append(img);}
+  frame.append(el('span','failed-mark','✕'),el('span','state','Failed'));
+  const text=el('div','card-text');text.append(el('strong','',r.prompt),el('span','',r.media==='video'?'video':'image'));
+  card.append(frame,text,el('small','',`${r.workflow} / failed ${new Date(item.created).toLocaleDateString()}`));
+  card.onclick=()=>openJob(j);
+  return card;
+}
 // The Live tab's empty state, restored when its last result is deleted.
 const latestPlaceholder=[...$('#latest-preview').childNodes].map(n=>n.cloneNode(true));
 // The Activity tab shows the newest result: a clip plays in place, an image opens in the viewer.
@@ -478,16 +495,34 @@ function queueOrder(jobs){
 }
 // How many jobs run before this one.
 function jobsAhead(j,active){return queueOrder(active).findIndex(a=>a.id===j.id);}
-// ⇡ Move to front, for a queued job with another queued job ahead of it (_plans/queue.md). It never opens the job
-// it sits on.
+// Why a job cannot be moved to the front of the queue, or null when it can: it must be waiting with another job
+// waiting ahead of it.
+function frontBlocked(j,active){
+  if(j.state!=='queued')return 'Only a job still waiting in the queue can be moved to the front';
+  return queueOrder(active).find(a=>a.state==='queued')?.id===j.id?'Already the next job to start':null;
+}
+// ⇡ Move to front (_plans/queue.md), shown only where it can be used. It never opens the job it sits on.
 function frontButton(j,active){
-  const ordered=queueOrder(active),firstQueued=ordered.find(a=>a.state==='queued');
-  if(j.state!=='queued'||firstQueued?.id===j.id)return null;
+  if(frontBlocked(j,active))return null;
   const b=el('button','quiet','⇡ Move to front');b.type='button';
   b.title='Start this job next, as soon as the job running now finishes';
   b.addEventListener('keydown',e=>e.stopPropagation());
   b.onclick=run(async e=>{e.stopPropagation();await api(`/jobs/${j.id}/front`,'POST');await refreshJobs();});
   return b;
+}
+// Under a failed job's error, when it looks like the GPU: whether ComfyUI can still reach it, and the fix if not.
+function gpuNote(j){
+  if(j.state!=='failed'||!GPU_ERROR.test(j.error||''))return [];
+  const note=el('div','gpu-note'),text=el('p','muted','Checking whether ComfyUI on SPARK can still reach the GPU…');note.append(text);
+  checkGpu(j).then(check=>{
+    if(check.state==='lost'){
+      text.className='error';text.textContent=LOST_GPU;
+      const b=el('button','quiet',restartAction.label);b.type='button';b.title=restartAction.title;b.onclick=restartAction.onClick;note.append(b);
+    }else text.textContent=check.state==='ok'
+      ?'ComfyUI on SPARK can reach the GPU now, so this failure has another cause (or ComfyUI has been restarted since).'
+      :`Could not check whether ComfyUI can reach the GPU: ${check.detail}`;
+  });
+  return [note];
 }
 function showJob(j,active){
   const r=j.recipe,ahead=jobsAhead(j,active);
@@ -507,20 +542,39 @@ function showJob(j,active){
   const list=el('dl');
   for(const [k,v] of Object.entries(details))if(v!==null&&v!==undefined&&v!=='')list.append(el('dt','',k),el('dd','',String(v)));
   $('#job-title').textContent=r.prompt||'Untitled job';
-  $('#job-body').replaceChildren(progressView(j),...(j.error?[el('p','error',j.error)]:[]),inputThumbs(r),list);
-  const actions=[];
-  const reuse=el('button','quiet','Reuse settings');reuse.onclick=run(async()=>{endEditing(false);await restoreRecipe(r);$('#job-dialog').close();tab('generate');});actions.push(reuse);
-  if(j.state==='queued'){const edit=el('button','quiet','Edit settings');edit.title='Change this job\'s settings before it starts. It keeps its place in the queue';edit.onclick=run(()=>editJob(j));actions.push(edit);}
-  const front=frontButton(j,active);if(front)actions.push(front);
-  if(j.state==='queued'||j.state==='unknown'){
-    const b=el('button','quiet',j.state==='queued'?'Cancel queued':'Abandon local job');b.title=j.state==='queued'?'Take this job out of the queue before it starts':'Stop tracking this job here. ComfyUI may still finish it on SPARK';
-    b.onclick=run(async()=>{await api(`/jobs/${j.id}/${j.state==='queued'?'cancel':'abandon'}`,'POST');await refreshJobs();});actions.push(b);
-  }
-  const close=el('button','quiet','Close');close.onclick=()=>$('#job-dialog').close();actions.push(close);
-  $('#job-actions').replaceChildren(...actions);
+  $('#job-body').replaceChildren(progressView(j),...(j.error?[el('p','error',j.error)]:[]),...gpuNote(j),inputThumbs(r),list);
+  // The same buttons for every job, so the window looks the same whatever its state: those that do not apply are greyed
+  // out, saying why.
+  const button=(label,why,title,action)=>{
+    const b=el('button','quiet',label);b.disabled=!!why;b.title=why||title;
+    if(!why)b.onclick=run(action);return b;
+  };
+  const queued=j.state==='queued',live=['submitting','running','collecting','unknown'].includes(j.state),n=j.outputs.length;
+  $('#job-actions').replaceChildren(
+    button('Reuse settings',null,j.state==='failed'?'Open Generate with the settings this job failed with, to try again or change them':'Open Generate with this job\'s settings, to run it again or change it',
+      async()=>{endEditing(false);await restoreRecipe(r);$('#job-dialog').close();tab('generate');}),
+    button('Edit settings',queued?null:'Only a job still waiting in the queue can be edited','Change this job\'s settings before it starts. It keeps its place in the queue',()=>editJob(j)),
+    button('⇡ Move to front',frontBlocked(j,active),'Start this job next, as soon as the job running now finishes',
+      async()=>{await api(`/jobs/${j.id}/front`,'POST');await refreshJobs();}),
+    j.state==='unknown'
+      ?button('Abandon local job',null,'Stop tracking this job here. ComfyUI may still finish it on SPARK',async()=>{await api(`/jobs/${j.id}/abandon`,'POST');await refreshJobs();})
+      :button('Cancel queued',queued?null:'Only a job still waiting in the queue can be cancelled','Take this job out of the queue before it starts',async()=>{await api(`/jobs/${j.id}/cancel`,'POST');await refreshJobs();}),
+    button('Delete',live?'ComfyUI may still be working on this job: wait for it to finish, or abandon it first':null,'Delete this job from History, with any images or clips it made',
+      async()=>{if(await deleteRecord('/jobs/'+j.id,n?`Delete this job and its ${n} output${n===1?'':'s'}? The files are removed from your library.`:'Delete this job from your history?'))$('#job-dialog').close();}),
+    button('Close',null,'',()=>$('#job-dialog').close()));
 }
 $('#close-job').onclick=()=>$('#job-dialog').close();
 let galleryJobSignature='';
+// Errors that can mean ComfyUI has lost the GPU (SPARK reloaded its services and Docker took the container's access away).
+const GPU_ERROR=/CUDA error|CUBLAS|CUDNN|unable to find an engine|NVML|No CUDA GPUs/i;
+const LOST_GPU='ComfyUI on SPARK has lost access to the GPU, which is why this failed. It happens after SPARK reloads its system services. Restarting ComfyUI fixes it; nothing else on SPARK is touched.';
+const restartAction={label:'Restart ComfyUI ↻',title:'Restart ComfyUI on SPARK (about a minute). Not allowed while a job is rendering; queued jobs wait',onClick:()=>restartComfy()};
+// The GPU check for a failed job, run once per job while the page is open (GET /api/connection/gpu).
+const gpuChecks=new Map();
+function checkGpu(j){
+  if(!gpuChecks.has(j.id))gpuChecks.set(j.id,api('/connection/gpu').catch(e=>({state:'unknown',detail:e.message})));
+  return gpuChecks.get(j.id);
+}
 // Each job's last seen state, so a job that fails while the page is open is announced instead of silently vanishing.
 let jobStates=null;
 async function refreshJobs(){
@@ -531,8 +585,14 @@ async function refreshJobs(){
   lastSignature=sig;
   const failed=jobStates?jobs.filter(j=>j.state==='failed'&&jobStates[j.id]&&jobStates[j.id]!=='failed'):[];
   jobStates=Object.fromEntries(jobs.map(j=>[j.id,j.state]));
-  if(failed.length)notice(`${failed.length===1?'A job':count(failed.length,'job','jobs')} failed: ${(failed[0].error||'no reason given').split('\n')[0]} Details are in History.`);
-  const gallerySig=JSON.stringify(jobs.map(j=>[j.id,j.outputs]));
+  if(failed.length){
+    const said=`${failed.length===1?'A job':count(failed.length,'job','jobs')} failed: ${(failed[0].error||'no reason given').split('\n')[0]} Details are in History.`;
+    notice(said);
+    // A GPU-looking error: say so plainly if ComfyUI has lost the GPU, with the fix one click away.
+    const gpu=failed.find(j=>GPU_ERROR.test(j.error||''));
+    if(gpu)checkGpu(gpu).then(check=>{if(check.state==='lost')notice(LOST_GPU,restartAction);});
+  }
+  const gallerySig=JSON.stringify(jobs.map(j=>[j.id,j.outputs,j.state==='failed']));
   const changed=galleryJobSignature!==''&&galleryJobSignature!==gallerySig;
   galleryJobSignature=gallerySig;
   const active=jobs.filter(j=>['queued','submitting','running','collecting','unknown'].includes(j.state));
@@ -589,7 +649,8 @@ let chainPlaying=null,redrawingTree=false,chainTimer=null,branchFocus=[],branchC
 // Takes: the clips between the same two nodes form one pair, drawn as one connection whose id is its preferred take's.
 let branchPairs=new Map(),pairByEdge=new Map(),pairByClip=new Map(),clipById=new Map();
 // Selections: the order items were clicked in (Cytoscape does not keep it), and which items a box selected.
-let selectionOrder=[],boxedIds=new Set();
+// linkingPieces is set while selecting the other pieces of a broken line along with the one clicked.
+let selectionOrder=[],boxedIds=new Set(),linkingPieces=false;
 // The chain builder, while open: its start node and its steps as clip ids, in order, repeats allowed.
 let builder=null;
 // Loading and drawing run one at a time, so a poll arriving mid-draw cannot build the graph twice.
@@ -784,6 +845,8 @@ function branchStyle(){
     {selector:'edge.next-step',style:{'line-color':SELECTED,'target-arrow-color':SELECTED,width:5,'line-opacity':1}},
     {selector:'edge:selected',style:{'line-color':SELECTED,'target-arrow-color':SELECTED,width:4}},
     {selector:'edge.playing',style:{'line-color':'#f4f1e8','target-arrow-color':'#f4f1e8',width:6}},
+    // A collapsed group whose inside step is playing.
+    {selector:'node.group-block.playing',style:{'border-color':'#f4f1e8','border-width':3}},
     // Dragging a new connection off an image's side: the line follows the pointer, and every side it can be
     // dropped on is lit, the one under the pointer brightest.
     {selector:'node.drop-zone',style:{shape:'rectangle',width:NODE_W*SIDE,height:NODE_H,'background-color':SELECTED,'background-opacity':.3,
@@ -908,6 +971,9 @@ function pairCaption(p){
   return [parts.join(' · '),coming.join(' · ')].filter(Boolean).join('\n');
 }
 function pairName(p){return `${nodeName(p.source)} → ${nodeName(p.target)}`;}
+// The connection a line on the graph stands for: its own, or, for a piece of a line broken through a group's port,
+// the connection it is part of.
+function pairOfEdge(id){return pairByEdge.get(id)||pairByEdge.get(cy?.getElementById(id).data('pair'));}
 // A connection's kind and state classes (a trim piece, rendering, queued, a take not played yet), and with its shape
 // (a loop on one image, or one of several connections between two images) for its own line. Pieces drawn through a
 // group's ports take the kind and state only.
@@ -966,13 +1032,18 @@ async function drawTree(tree,fit){
       if(group)showGroup(branchTree.groups.find(g=>g.id===group));else showBranchNode(branchTree.nodes.find(n=>n.id===e.target.id()));
     });
     // Double-clicking a group's block or its name toggles collapsed and expanded.
-    cy.on('dbltap','node',e=>{const group=e.target.data('group');if(group&&!builder)run(toggleGroup)(group);});
+    cy.on('dbltap','node',e=>{
+      const group=e.target.data('group');if(!group)return;
+      // In the chain builder a double-click opens a collapsed block for building only; nothing saved changes.
+      if(builder){const g=branchTree.groups.find(x=>x.id===group);if(g&&groupCollapsed(g))openForBuilder([g.id]);return;}
+      run(toggleGroup)(group);
+    });
     // Dragging an image over a group's box says whether dropping it there joins or leaves the group.
     cy.on('grab','node',e=>{if(e.target.data('group'))startGroupDrag(e.target);});
     cy.on('drag','node',e=>{if(groupDrag?.handle===e.target.id())moveGroupDrag(e.target);else if(!groupDrag)showGroupDrop(e.target);});
     // Released: a group drag that moved is saved; one that did not (a click or double-click) is simply dropped.
     cy.on('free','node',e=>{if(groupDrag?.handle===e.target.id()){if(groupDrag.moved)run(endGroupDrag)();else groupDrag=null;}});
-    cy.on('tap','edge',e=>{if(sparkPressed)return;const pair=pairByEdge.get(e.target.id())||pairByEdge.get(e.target.data('pair'));if(builder)addBuilderStep(pair);else showBranchPair(pair);});
+    cy.on('tap','edge',e=>{if(sparkPressed)return;const pair=pairByEdge.get(e.target.id())||pairByEdge.get(e.target.data('pair'));if(builder)addBuilderStep(pair,e.target);else showBranchPair(pair);});
     cy.on('tap',e=>{if(e.target===cy&&!builder&&!sparkPressed)clearBranchPanel();});
     // Dragging off an image's side makes a new connection (see startConnectDrag).
     // Pressing the spark comes first: it pauses the clip and can be dragged to build from that frame.
@@ -992,6 +1063,13 @@ async function drawTree(tree,fit){
     cy.on('select',e=>{if(redrawingTree)return;const id=e.target.id();selectionOrder=[...selectionOrder.filter(i=>i!==id),id];});
     cy.on('unselect',e=>{if(redrawingTree)return;const id=e.target.id();selectionOrder=selectionOrder.filter(i=>i!==id);boxedIds.delete(id);});
     cy.on('boxselect',e=>boxedIds.add(e.target.id()));
+    // Clicking any piece of a line broken through a group's port selects (or unselects) all of it.
+    cy.on('select unselect','edge',e=>{
+      if(redrawingTree||linkingPieces)return;
+      const pair=pairOfEdge(e.target.id());if(!pair)return;
+      linkingPieces=true;
+      try{const pieces=pairEdges(pair.id);e.type==='select'?pieces.select():pieces.unselect();}finally{linkingPieces=false;}
+    });
     // Selecting several items offers them as a chain. Runs after the tap handlers, so it wins over a single item's panel.
     cy.on('select unselect',()=>{if(redrawingTree||builder)return;clearTimeout(chainTimer);chainTimer=setTimeout(showChainSelection,0);});
     // Dropped nodes keep their place; a dragged selection saves in one request.
@@ -1072,7 +1150,7 @@ function followRange(video,clip,atEnd){
 }
 function stopBranchVideo(){
   stopVideos($('#branch-preview'));frameClip=null;sparkClip=null;
-  cy?.edges().removeClass('playing');chainPlaying=null;
+  cy?.elements('.playing').removeClass('playing');chainPlaying=null;
 }
 function playOne(container,clip){
   stopVideos(container);markSeen([clip]);
@@ -1123,8 +1201,10 @@ function playClips(container,clips,{captionEl,caption,onShow,from=0}){
 }
 function highlightPlaying(clip){
   sparkClip=clip;
-  const edge=pairByClip.get(clip.id)?.id||clip.id;
-  cy.edges().removeClass('playing');pairEdges(edge).union(cy.collection(sparkPath(edge))).addClass('playing');chainPlaying=edge;
+  const edge=pairByClip.get(clip.id)?.id||clip.id,lines=pairEdges(edge).union(cy.collection(sparkPath(edge)));
+  cy.elements('.playing').removeClass('playing');lines.addClass('playing');chainPlaying=edge;
+  // Not drawn (inside a collapsed group): its block lights up instead.
+  if(lines.empty()){const g=collapsedGroupOf(clip.source)||collapsedGroupOf(clip.target);if(g)cy.getElementById('gblock:'+g.id).addClass('playing');}
 }
 // ---- Chains: clips that each start where the previous one ended, played back to back. ----
 // Quick chains from a selection. A box runs forward from its leftmost image to its rightmost; two clicked images run
@@ -1132,7 +1212,8 @@ function highlightPlaying(clip){
 // such as visiting an image twice, is what the chain builder is for.
 function chainFromSelection(tree,ids,reversed=false){
   const order=selectionOrder.filter(id=>ids.includes(id)).concat(ids.filter(id=>!selectionOrder.includes(id)));
-  const pairs=order.map(id=>pairByEdge.get(id)).filter(Boolean);
+  // Each connection once, in the order it was first selected (a broken line's pieces are one connection).
+  const pairs=[...new Set(order.map(pairOfEdge).filter(Boolean))];
   const nodes=order.map(id=>tree.nodes.find(n=>n.id===id)).filter(Boolean);
   if(pairs.some(p=>!p.preferred))return {error:'A selected connection has no finished take yet.'};
   if(ids.some(id=>boxedIds.has(id))&&nodes.length>=2){
@@ -1194,7 +1275,8 @@ function nodeName(id){
 function showChainSelection(){
   if(!cy||!branchTree||builder)return;
   const ids=cy.$(':selected').map(e=>e.id());
-  if(ids.length<2)return;
+  // A broken line's pieces are one connection.
+  if(new Set(ids.map(id=>pairOfEdge(id)?.id||id)).size<2)return;
   renderChainSelection(ids,false);
 }
 function renderChainSelection(ids,reversed){
@@ -1241,10 +1323,13 @@ function quietUnselect(){redrawingTree=true;try{cy.elements().unselect();}finall
 function startBuilder(start,steps=[]){beginBuilder({start,steps:steps.map(c=>c.id),gaps:new Map(),notes:[],chainId:null,name:''});}
 function beginBuilder(state){
   stopBranchVideo();quietUnselect();
-  if(branchTree.groups?.some(g=>g.collapsed))branchTask(()=>drawTree(branchTree,false));
   // Clicks build the chain, so they select nothing while the builder is open.
   cy.autounselectify(true);
-  builder=state;renderBuilder();
+  builder={...state,opened:new Set()};
+  // Collapsed groups holding steps of the chain open, so its whole path shows; the rest stay as they are.
+  const ends=builder.steps.flatMap((id,i)=>{const c=id&&clipById.get(id),gap=builder.gaps.get(i);return c?[c.source,c.target]:gap?[gap.source,gap.target]:[];});
+  openForBuilder([...new Set(ends.map(collapsedGroupOf).filter(Boolean).map(g=>g.id))]);
+  renderBuilder();
 }
 // Opens saved steps ({clip, start_key, end_key}, and for a piece its take and frames) in the builder, as the server's
 // one rule for reading a chain says they play now (branches.resolve_steps): a piece cut since it was saved becomes its
@@ -1281,15 +1366,29 @@ function markBuilder(){
   const end=builderEnd();
   for(const p of branchPairs.values())if(p.preferred&&p.source===end)pairEdges(p.id).addClass('next-step');
 }
-function addBuilderStep(p){
+// `edge` is the line clicked: a stand-in into a collapsed block can stand for several connections.
+function addBuilderStep(p,edge=null){
   quietUnselect();
   if(!p?.preferred){builderWarning('That connection has no finished take yet.');return;}
   if(p.source!==builderEnd()){builderWarning('The next step has to start where the chain ends. The connections you can add next are highlighted in blue.');return;}
-  builder.steps.push(p.preferred.id);builderChanged();
+  const into=collapsedGroupOf(p.target);
+  // A line into a collapsed block standing for several connections: open the group so the exact one can be picked.
+  if(into&&edge?.hasClass('outer')&&edge.id().startsWith('gedge:')){
+    openForBuilder([into.id]);builderWarning(`Opened "${into.name}": this line leads to several images inside it. Click the one to go to.`);return;
+  }
+  builder.steps.push(p.preferred.id);
+  // Going into a collapsed group opens it, so the steps inside can be clicked next.
+  if(into)openForBuilder([into.id]);
+  builderChanged();
 }
 // Shown in the builder's panel rather than at the top of the page, so the graph never shifts under the cursor.
 function builderWarning(message){const box=$('#branch-info .builder-warning');box.textContent=message;box.hidden=!message;}
-function stopBuilder(){builder=null;cy?.autounselectify(false);markBuilder();notice('');clearBranchPanel();if(branchTree?.groups?.some(g=>g.collapsed))branchTask(()=>drawTree(branchTree,false));}
+function stopBuilder(){
+  const opened=builder?.opened.size;
+  builder=null;cy?.autounselectify(false);markBuilder();notice('');clearBranchPanel();
+  // Groups the builder opened fold back up.
+  if(opened)branchTask(()=>drawTree(branchTree,false));
+}
 function builderChanged(){builder.saved=false;renderBuilder();}
 function renderBuilder(){
   stopBranchVideo();
@@ -1426,7 +1525,7 @@ function exportChainButton(clips){
 $('#export-selected').onclick=run(async()=>{
   // A selected connection stands for every take between its two images.
   const groupOf=id=>branchTree.groups?.find(g=>'gblock:'+g.id===id);
-  const items=cy?cy.$(':selected').map(e=>e.id()).flatMap(id=>{const p=pairByEdge.get(id),g=groupOf(id);return p?[...p.takes,...p.pending].map(c=>c.id):g?g.members:[id];}):[];
+  const items=cy?[...new Set(cy.$(':selected').map(e=>e.id()).flatMap(id=>{const p=pairOfEdge(id),g=groupOf(id);return p?[...p.takes,...p.pending].map(c=>c.id):g?g.members:[id];}))]:[];
   if(!items.length){notice('Select images and connections to export first: shift-click them, or shift-drag a box around them.');return;}
   const button=$('#export-selected');button.disabled=true;button.textContent='Exporting…';
   try{
@@ -1866,10 +1965,11 @@ document.addEventListener('keydown',e=>{
 async function connection(){const c=await api('/connection');$('#connection-dot').classList.toggle('ready',c.state==='ready');$('#connection-label').textContent=c.state==='ready'&&c.startup?.state!=='starting'?'Connected · ready':c.state==='starting'||c.startup?.state==='starting'?(/^Restart/.test(c.startup?.message||'')?'Restarting ComfyUI…':'Starting ComfyUI…'):'Unavailable';$('#start-comfy').hidden=c.state==='ready';$('#start-comfy').disabled=c.state==='starting';$('#connection-detail').textContent=c.state==='ready'?`Connected to ${c.url}`:(c.startup?.message||c.error||'');if(c.state==='ready'&&!workflows.length)await loadWorkflows();}
 async function loadWorkflows(){try{workflows=(await api('/workflows')).items;toolCapabilities=await api('/image-tools');$('#upscale-model').replaceChildren(...(toolCapabilities.upscale?.models||[]).filter(m=>m==='RealESRGAN_x4plus.pth').map(m=>{const o=el('option','',m);o.value=m;return o;}));setMode(mode(),$('#workflow').value||'flux-dev');setModelOptions($('#workflow').value);refinementModels();const draft=localStorage.getItem('pixanvil-draft');// A fresh visit always starts with a random seed; a fixed seed lasts only until the page is reloaded.
   if(draft)await restoreRecipe({...JSON.parse(draft),seed:'-1'});}catch(e){$('#workflow-description').textContent=e.message;$('#generate-button').disabled=true;}}
-$('#restart-comfy').onclick=run(async()=>{
-  if(!confirm('Restart ComfyUI on SPARK? It takes a minute or two; queued jobs wait until it is back.'))return;
+const restartComfy=run(async()=>{
+  if(!confirm('Restart ComfyUI on SPARK? It takes a minute or two; queued jobs wait until it is back. Nothing else on SPARK is touched.'))return;
   await api('/connection/restart','POST');notice('Restarting ComfyUI on SPARK. Status will update in the sidebar.');await connection();
 });
+$('#restart-comfy').onclick=restartComfy;
 $('#start-comfy').onclick=run(async()=>{await api('/connection/start','POST');notice('Starting ComfyUI on SPARK. Status will update here.');await connection();});
 $('#settings-form').onsubmit=run(async e=>{e.preventDefault();await api('/settings','PUT',{library:$('#library').value,comfy_url:$('#comfy-url').value,ssh_host:$('#ssh-host').value});workflows=[];notice('Settings saved. Existing images remain linked to their original files.');await connection();});$('#discover').onclick=run(async()=>{const d=await api('/discover');$('#discovery-result').textContent=d.addresses.length?`${d.hostname} → ${d.addresses.join(', ')}`:d.error;if(d.addresses.length){$('#comfy-url').value=`http://${d.hostname}:8188`;$('#ssh-host').value=`exordium@${d.hostname}`;}});
 async function readMetadata(file){const form=new FormData();form.append('file',file);metadata=await api('/inspect','POST',form);$('#metadata-content').textContent=JSON.stringify(metadata.recipe||metadata.raw,null,2);$('#metadata-notice').textContent=metadata.notice||`Recovered ${metadata.format} settings. Review before generating.`;$('#load-metadata').hidden=!metadata.recipe;$('#metadata-dialog').showModal();}
@@ -2281,7 +2381,17 @@ $('#split-image').onclick=()=>frameAction(async n=>{
 
 // ---- Groups (Nuke-style, _plans/branches.md): a box of its own size, or one block with a port per outside image. ----
 const GROUP_PAD=22,GROUP_CAPTION=20,PORT_ROW=20,PORT_GAP=28,GROUP_HANDLE=10,GROUP_TITLE=22;
-function groupCollapsed(g){return g.collapsed&&!builder;}
+// Drawn as a block: collapsed, and not opened by the chain builder (which opens a group only when the chain goes into it).
+function groupCollapsed(g){return g.collapsed&&!builder?.opened.has(g.id);}
+// The collapsed group (as drawn) an image is folded into, if any.
+function collapsedGroupOf(nodeId){return (branchTree?.groups||[]).find(g=>groupCollapsed(g)&&g.members.includes(nodeId));}
+// Opens collapsed groups for the chain builder only (nothing saved changes) and redraws; they fold back when it closes.
+function openForBuilder(groupIds){
+  const fresh=groupIds.filter(id=>!builder.opened.has(id));
+  if(!fresh.length)return;
+  for(const id of fresh)builder.opened.add(id);
+  branchTask(()=>drawTree(branchTree,false));
+}
 // A box fitted around images, with room for their captions and the group's name: a new group's box, or one forgotten
 // (Tidy layout). After that the box keeps the size it is given.
 function fittedBox(memberIds,positions){

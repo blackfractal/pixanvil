@@ -222,6 +222,13 @@ class SavedChain(Chain):
     name: str = Field(default='', max_length=80)
 
 
+def ssh_program():
+    """The ssh to run. On Windows, Windows' own OpenSSH: it uses the key held by the Windows ssh-agent, which another ssh
+    found first on PATH (Git's, when PixAnvil is started from Git Bash) cannot see, failing with "Permission denied"."""
+    windows=Path(os.environ.get('SystemRoot',r'C:\Windows'))/'System32'/'OpenSSH'/'ssh.exe'
+    return str(windows) if os.name=='nt' and windows.is_file() else 'ssh'
+
+
 def make_app(state=None, worker=True, client_factory=Comfy):
     config=Config(state)
     store=Store(config.state/'pixanvil.sqlite3')
@@ -317,6 +324,12 @@ def make_app(state=None, worker=True, client_factory=Comfy):
     @app.get('/api/discover')
     def discover(): return config.discovery()
 
+    def run_on_spark(remote,timeout):
+        """Run a command on SPARK over SSH (the settings' SSH host, key only, known host only)."""
+        command=[ssh_program(),'-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=8',config.data['ssh_host'],remote]
+        flags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
+        return subprocess.run(command,capture_output=True,text=True,timeout=timeout,creationflags=flags)
+
     def start_service(restart=False):
         """Start ComfyUI on SPARK over SSH, or restart it, then wait until it answers. Starting does nothing when
         it is already up; restarting is for a ComfyUI that is up but failing (see the Spark notes on bad GPU state)."""
@@ -326,10 +339,7 @@ def make_app(state=None, worker=True, client_factory=Comfy):
                     client_factory(config.data['comfy_url']).health()
                     startup.update(state='ready',message='ComfyUI is already ready'); return
                 except Exception: pass
-            remote='docker restart comfyui' if restart else 'python3 ~/ai/scripts/spark_services.py comfyui'
-            command=['ssh','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=8',config.data['ssh_host'],remote]
-            flags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0
-            proc=subprocess.run(command,capture_output=True,text=True,timeout=600,creationflags=flags)
+            proc=run_on_spark('docker restart comfyui' if restart else 'python3 ~/ai/scripts/spark_services.py comfyui',600)
             if proc.returncode: raise RuntimeError((proc.stderr or proc.stdout)[-3000:])
             deadline=time.monotonic()+240
             while time.monotonic()<deadline:
@@ -348,6 +358,20 @@ def make_app(state=None, worker=True, client_factory=Comfy):
             startup.update(state='starting',message='Starting ComfyUI over SSH; first startup may take several minutes.')
             threading.Thread(target=start_service,daemon=True).start()
         return startup.copy()
+
+    @app.get('/api/connection/gpu')
+    def gpu_check():
+        """Whether the ComfyUI container on SPARK can still reach the GPU (_plans/queue.md). After SPARK reloads its system
+        services, Docker can take the container's GPU access away while ComfyUI keeps running, and some jobs then fail
+        with CUDA errors until ComfyUI is restarted. Read-only: runs nvidia-smi inside the container."""
+        try: proc=run_on_spark('docker exec comfyui nvidia-smi -L',30)
+        except (OSError,subprocess.TimeoutExpired) as exc: return {'state':'unknown','detail':'Could not reach SPARK over SSH: '+str(exc)}
+        said=(proc.stdout+proc.stderr).strip()
+        if re.search(r'Failed to initialize NVML|No CUDA GPUs|no devices were found',said,re.I):
+            return {'state':'lost','detail':said[-500:]}
+        if proc.returncode==0 and re.search(r'^GPU \d+:',said,re.M):
+            return {'state':'ok','detail':said[-500:]}
+        return {'state':'unknown','detail':(said or f'exit code {proc.returncode}')[-500:]}
 
     @app.post('/api/connection/restart')
     def restart():
@@ -705,8 +729,9 @@ def make_app(state=None, worker=True, client_factory=Comfy):
 
     @app.get('/api/assets')
     def assets(q:str='',model:str='',offset:int=0,limit:int=60,favorites:bool=False,media:Literal['','image','video']='',
-               group:Literal['','batch','takes']=''):
-        return store.assets(q,model,max(0,offset),max(1,min(limit,100)),favorites,media,group)
+               group:Literal['','batch','takes']='',failed:bool=False):
+        """A page of the gallery. `failed` adds failed jobs in time order, for the Gallery tab (see Store.assets)."""
+        return store.assets(q,model,max(0,offset),max(1,min(limit,100)),favorites,media,group,failed)
 
     @app.get('/api/assets/unseen')
     def unseen(): return store.unseen_counts()

@@ -14,6 +14,7 @@
 .job-inputs img{width:44px;height:44px;object-fit:cover;border-radius:4px;border:1px solid var(--line)}
 .card.pending .card-image{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;border:1px dashed #424b37;padding:18px;text-align:center}
 .card.pending .card-image img{position:absolute;inset:0;opacity:.18}
+/* A failed job: its start image dimmed under a red cross, or a dark tile with the cross. */.card.failed .card-image{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;padding:12px;background:#151715;border:1px solid #4a2a26}.card.failed .card-image img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.3;filter:grayscale(.5)}.card.failed .failed-mark{position:absolute;inset:0;display:grid;place-items:center;color:#e0604f;font-size:64px;line-height:1;pointer-events:none}.card.failed .state{position:relative;font:10px Consolas,monospace;letter-spacing:2px;color:#e0604f;text-transform:uppercase}
 .card.pending .state{position:relative;font:10px Consolas,monospace;letter-spacing:2px;color:var(--accent);text-transform:uppercase}
 .card.pending .render-progress{position:relative;width:100%;min-width:0}
 @media(max-width:1050px){.live-layout{grid-template-columns:1fr}}

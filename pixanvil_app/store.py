@@ -165,10 +165,14 @@ class Store:
                  "THEN json_extract(recipe,'$.source_asset_id')||'>'||json_extract(recipe,'$.end_asset_id') ELSE id END",
     }
 
-    def assets(self, q='', model='', offset=0, limit=60, favorites=False, media='', group=''):
+    def assets(self, q='', model='', offset=0, limit=60, favorites=False, media='', group='', failed=False):
         """A page of gallery items, newest first. With `group`, a page of groups instead: each item is the group's
         cover with a `group` field ({kind, key, count}). Filters pick the matching items, and a group is listed
-        when any of its items match; its count is all of its items."""
+        when any of its items match; its count is all of its items.
+
+        With `failed` and no filter, failed jobs are listed too, each as `{kind: 'failed', id, created, job}` placed at
+        the time its failure came back (the job's `updated`), as if it had finished then; in grouped views each is a card
+        of its own (_plans/queue.md). `total` counts them, and `failed` says how many there are."""
         clauses, args = [], []
         if media:
             # Older and upscaled images carry no media field; only clips say 'video'.
@@ -180,19 +184,51 @@ class Store:
         if favorites:
             clauses.append('favorite=1')
         where = (' WHERE '+' AND '.join(clauses)) if clauses else ''
+        # Failed jobs are results of a kind only in the unfiltered gallery.
+        failed = failed and not clauses
         if group:
-            return self.grouped_assets(group, where, args, offset, limit)
+            return self.grouped_assets(group, where, args, offset, limit, failed)
         with self.connect() as db:
             total = db.execute('SELECT COUNT(*) FROM assets'+where,args).fetchone()[0]
-            rows = db.execute('SELECT * FROM assets'+where+' ORDER BY created DESC LIMIT ? OFFSET ?', (*args,limit,offset))
-            return {'items':[self.decode(r) for r in rows], 'total':total}
+            if not failed:
+                rows = db.execute('SELECT * FROM assets'+where+' ORDER BY created DESC LIMIT ? OFFSET ?', (*args,limit,offset))
+                return {'items':[self.decode(r) for r in rows], 'total':total}
+            failures = db.execute(self.FAILED_COUNT).fetchone()[0]
+            page = db.execute("SELECT 'asset' AS kind, id, created AS at FROM assets UNION ALL "
+                              "SELECT 'failed', id, updated FROM jobs WHERE state='failed' ORDER BY at DESC LIMIT ? OFFSET ?",
+                              (limit, offset)).fetchall()
+            return {'items': self.page_items(db, page), 'total': total+failures, 'failed': failures}
 
-    def grouped_assets(self, group, where, args, offset, limit):
+    FAILED_COUNT = "SELECT COUNT(*) FROM jobs WHERE state='failed'"
+
+    def page_items(self, db, page):
+        """Gallery items for (kind, id) rows in order: assets as they are, failed jobs as failed items."""
+        def rows(table, kind):
+            ids = [r['id'] for r in page if r['kind'] == kind]
+            if not ids:
+                return {}
+            return {r['id']: self.decode(r) for r in db.execute(f'SELECT * FROM {table} WHERE id IN ({",".join("?"*len(ids))})', ids)}
+        assets, jobs = rows('assets', 'asset'), rows('jobs', 'failed')
+        return [assets[r['id']] if r['kind'] == 'asset' else self.failed_item(jobs[r['id']]) for r in page]
+
+    @staticmethod
+    def failed_item(job):
+        """A failed job as a gallery item, dated when its failure came back. Its graph stays out: it is large and unused."""
+        return {'kind': 'failed', 'id': job['id'], 'created': job['updated'], 'job': {k: v for k, v in job.items() if k != 'graph'}}
+
+    def grouped_assets(self, group, where, args, offset, limit, failed=False):
         key = self.GROUP_KEYS[group]
         with self.connect() as db:
             total = db.execute(f'SELECT COUNT(DISTINCT {key}) FROM assets'+where, args).fetchone()[0]
-            keys = [r[0] for r in db.execute(f'SELECT {key} AS gkey, MAX(created) AS latest FROM assets'+where+
-                                              ' GROUP BY gkey ORDER BY latest DESC LIMIT ? OFFSET ?', (*args,limit,offset))]
+            groups = f"SELECT 'asset' AS kind, {key} AS gkey, MAX(created) AS latest FROM assets{where} GROUP BY gkey"
+            count = 0
+            if failed:
+                count = db.execute(self.FAILED_COUNT).fetchone()[0]
+                total += count
+                groups += " UNION ALL SELECT 'failed', id, updated FROM jobs WHERE state='failed'"
+            page = db.execute(f'SELECT * FROM ({groups}) ORDER BY latest DESC LIMIT ? OFFSET ?', (*args, limit, offset)).fetchall()
+            keys = [r['gkey'] for r in page if r['kind'] == 'asset']
+            failures = {item['id']: item for item in self.page_items(db, [{'kind': 'failed', 'id': r['gkey']} for r in page if r['kind'] == 'failed'])}
             members = {}
             if keys:
                 marks = ','.join('?'*len(keys))
@@ -200,7 +236,11 @@ class Store:
                     row = self.decode(r); members.setdefault(row.pop('gkey'), []).append(row)
         numbers, pairs = (self.take_numbers()[0], self.branch_pairs()) if group == 'takes' else ({}, {})
         items = []
-        for gkey in keys:
+        for row in page:
+            if row['kind'] == 'failed':
+                items.append(failures[row['gkey']])
+                continue
+            gkey = row['gkey']
             found = members[gkey]
             cover = found[0]
             if group == 'takes' and len(found) > 1:
@@ -209,7 +249,7 @@ class Store:
                 cover = next((a for a in found if a['id'] == chosen), None) or min(found, key=lambda a: (numbers.get(a['id'], 1e9), a['created']))
             items.append(cover | {'group': {'kind': group, 'key': gkey, 'count': len(found),
                                             'unseen': sum(a['seen'] is None for a in found)}})
-        return {'items': items, 'total': total}
+        return {'items': items, 'total': total} | ({'failed': count} if failed else {})
 
     def group_members(self, group, gkey):
         """Every item in one gallery group, oldest first."""

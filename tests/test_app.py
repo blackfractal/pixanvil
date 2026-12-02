@@ -389,6 +389,22 @@ def test_restart_runs_docker_restart_and_is_refused_while_a_job_renders(app,monk
         assert refused.status_code==409 and 'rendering' in refused.json()['detail']
 
 
+@pytest.mark.parametrize('code,out,err,state',[
+    (0,'GPU 0: NVIDIA GB10 (UUID: GPU-a2cc)\n','','ok'),
+    (255,'','Failed to initialize NVML: Unknown Error\n','lost'),
+    (1,'','Error response from daemon: container comfyui is not running','unknown'),
+])
+def test_gpu_check_says_whether_comfyui_can_reach_the_gpu(app,monkeypatch,code,out,err,state):
+    ran=[]
+    class Done: pass
+    def fake_run(command,**kwargs):
+        ran.append(command[-1]); done=Done(); done.returncode=code; done.stdout=out; done.stderr=err; return done
+    monkeypatch.setattr('pixanvil_app.server.subprocess.run',fake_run)
+    with TestClient(app) as client:
+        found=client.get('/api/connection/gpu').json()
+    assert ran==['docker exec comfyui nvidia-smi -L'] and found['state']==state and found['detail']
+
+
 def test_new_results_start_unseen_until_viewed(app):
     """A job's result counts as new until it is viewed; something imported by hand starts viewed."""
     submit(app,count=2)
@@ -425,3 +441,34 @@ def test_seen_column_added_to_an_older_library(tmp_path):
     # Imported records arrive seen too.
     store.import_records([],[{'id':'b','job_id':'k','created':'2026-02-02','root':'r','path':'q','thumbnail':'t','recipe':{}}],[],{})
     assert store.asset('b')['seen']=='2026-02-02'
+
+
+def failed_between(app):
+    """A result, then a job that failed, then another result; returns (first asset id, failed job id, last asset id)."""
+    first=submit(app)[0]; app.state.engine.tick(); app.state.engine.tick()
+    failed=submit(app)[0]; app.state.store.update_job(failed['id'],state='failed',error='CUDA error: boom')
+    last=submit(app)[0]; app.state.engine.tick(); app.state.engine.tick()
+    return first['id']+'-0',failed['id'],last['id']+'-0'
+
+
+def test_a_failed_job_is_listed_in_the_gallery_when_its_failure_came_back(app):
+    first,failed,last=failed_between(app)
+    with TestClient(app) as client:
+        page=client.get('/api/assets?failed=true').json()
+        assert (page['total'],page['failed'])==(3,1) and [i['id'] for i in page['items']]==[last,failed,first]
+        item=page['items'][1]
+        assert item['kind']=='failed' and item['job']['error']=='CUDA error: boom' and 'graph' not in item['job']
+        assert item['created']==app.state.store.job(failed)['updated']
+        # Pages hold mixed items in the same order.
+        assert [i['id'] for i in client.get('/api/assets?failed=true&limit=1&offset=1').json()['items']]==[failed]
+        # Left out without failed=true (the CLI and scripts), and with any filter.
+        assert [i['id'] for i in client.get('/api/assets').json()['items']]==[last,first]
+        assert failed not in [i['id'] for i in client.get('/api/assets?failed=true&q=water').json()['items']]
+        assert failed not in [i['id'] for i in client.get('/api/assets?failed=true&favorites=true').json()['items']]
+        # In a grouped view it is a card of its own.
+        grouped=client.get('/api/assets?failed=true&group=batch').json()
+        assert grouped['total']==3 and [i['id'] for i in grouped['items']]==[last,failed,first]
+        assert grouped['items'][1]['kind']=='failed'
+        # Deleting the job removes it.
+        assert client.delete('/api/jobs/'+failed,headers=HEADERS).status_code==200
+        assert [i['id'] for i in client.get('/api/assets?failed=true').json()['items']]==[last,first]
