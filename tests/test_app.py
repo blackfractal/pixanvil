@@ -42,6 +42,7 @@ class Fake:
     def __init__(self,url): pass
     def health(self): return {'system':{'comfyui_version':'test'},'devices':[]}
     def info(self): return object_info()
+    def embeddings(self): return []
     def submit(self,graph,job_id,workflow):
         self.submitted.append(job_id)
         if self.submission_lost: raise TimeoutError('response lost')
@@ -281,7 +282,7 @@ def test_real_http_adapter_to_gallery(tmp_path):
             route=self.path.split('?')[0]
             if route=='/ws':
                 self.send_error(404); return
-            data={'/system_stats':{},'/object_info':object_info(),'/history/http-job':Fake('').history('http-job')}
+            data={'/system_stats':{},'/object_info':object_info(),'/embeddings':[],'/history/http-job':Fake('').history('http-job')}
             if route=='/history/http-job': data[route]={'http-job':data[route]}
             body=png() if route=='/view' else json.dumps(data[route]).encode()
             self.send_response(200); self.end_headers(); self.wfile.write(body)

@@ -50,6 +50,18 @@ Disk after the download: 511 GB of 3.7 TB used.
 - `MiniMaxH3AddGuide` (anchor an image at a frame index) chains after `MiniMaxH3ReferenceToVideo` on the `ref2va` model in ComfyUI's `video_minimax_h3_multiframe_reference` template. Not run here.
 - Three jobs through PixAnvil's engine: 84 to 88 s each for 4.5 to 5.2 s clips, models already loaded.
 
+## A1111 checkpoints (2026-12-11)
+
+The SD 1.5 checkpoints from the A1111 install on the laptop (`C:\Users\black\Documents\dev\A11\models\Stable-diffusion`) were copied with `scp` to `~/ai/models/checkpoints/sd15/` on SPARK, about 21.5 GB at roughly 55 MB/s: `absolutereality_v1`, `anime_v10`, `arthemyComics_v50`, `darkSushiMixMix_225D`, `dreamshaper_6BakedVae`, `dreamshaper_8`, `epicrealism_naturalSin`, `realisticVisionV51_v51VAE`, `revAnimated_v122EOL`. ComfyUI lists a new file without a restart. PixAnvil's `sd15` workflow finds them by the `sd15/` folder.
+
+Left on the laptop:
+
+- `v1-5-pruned-emaonly` (4 GB): the fp16 copy of the same model is already on SPARK.
+- `sd_xl_base_1.0`: already on SPARK.
+- `sd_xl_refiner_1.0` and `sd_xl_turbo_1.0_fp16`: each needs its own workflow (base/refiner handoff in `_plans/hires_refiner.md`; turbo runs at 1 to 4 steps with no guidance). Copying turbo into `checkpoints/` as it is would make the SDXL workflow list it and render it with the wrong settings.
+- Most of the 27 LoRAs, the 9 hypernetworks and 3 of the 4 embeddings. Copied for building the feature: `loras/sd15/styles/fantasy00d-000015`, `loras/sd15/utility/add_detail`, `loras/sd15/utility/detailed_eye-10`, `embeddings/sd15/easynegative`. ComfyUI lists them with their folders (`sd15/utility/add_detail.safetensors`; embeddings without the extension, from `GET /embeddings`) and reads `embedding:sd15/easynegative` in a prompt, also inside `( :1.2)`.
+- A1111's upscalers (4x-UltraSharp, SwinIR, ScuNET, LDSR): PixAnvil's Upscale is fixed to RealESRGAN_x4plus.
+
 ## Models added 2026-11-24
 
 Fetched by `~/ai/scripts/plans_download.sh` on SPARK (resumable; log beside it), all from `Comfy-Org` repositories on Hugging Face, about 59 GB:

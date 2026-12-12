@@ -61,7 +61,8 @@ def extend_graph(data, graph, info):
     refinement=data.get('refinement')
     if refinement:
         if refinement['workflow']=='flux-schnell': raise ValueError('Schnell cannot be a refinement pass')
-        values={**data,**refinement,'operation':'txt2img','refinement':None,'emphasis':[],
+        # LoRAs and a hypernetwork belong to the first model's family; the second pass runs without them.
+        values={**data,**refinement,'operation':'txt2img','refinement':None,'emphasis':[],'loras':[],'hypernetwork':None,
                 'negative':data.get('negative','') if refinement['workflow']=='sdxl' else ''}
         refined,second=compile_recipe(values,info,advanced=False)
         graph.pop(output_id)

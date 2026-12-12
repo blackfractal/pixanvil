@@ -128,7 +128,7 @@ def main():
     serve.add_argument('--open',action='store_true')
     gen=sub.add_parser('generate',help='Generate an image or video and open its gallery (starts app if needed)')
     gen.add_argument('prompt',nargs='?',help='Omit to enter a prompt interactively')
-    gen.add_argument('--workflow',choices=['flux-dev','flux-schnell','sdxl','qwen-image-edit','sulphur-video','minimax-h3-video','minimax-h3-reference','wan22-video'],default='flux-dev')
+    gen.add_argument('--workflow',choices=['flux-dev','flux-schnell','sdxl','sd15','qwen-image-edit','sulphur-video','minimax-h3-video','minimax-h3-reference','wan22-video'],default='flux-dev')
     gen.add_argument('--model',default='')
     gen.add_argument('--quality',choices=['fast','balanced','quality','maximum'],default='quality')
     gen.add_argument('--seed',default='-1')
@@ -166,6 +166,13 @@ def main():
     if args.command=='serve':
         import uvicorn
         from pixanvil_app.server import make_app
+        try:
+            if request(base,'/api/health').get('app')=='pixanvil':
+                print(f'PixAnvil is already running at {base}, started from another terminal or in the background. '
+                      'Nothing to start here. Use "python pixanvil.py stop" to end it.')
+                if args.open: webbrowser.open(base)
+                return 0
+        except (httpx.HTTPError,RuntimeError,ValueError): pass
         if args.open:
             import threading
             threading.Timer(1.5,lambda:webbrowser.open(base)).start()

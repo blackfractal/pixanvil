@@ -14,6 +14,10 @@ class Comfy:
     def info(self):
         return self.request('GET','/object_info', timeout=30)
 
+    def embeddings(self):
+        """Installed textual-inversion embeddings, each as its path under the embeddings folder without the extension."""
+        return self.request('GET','/embeddings', timeout=30)
+
     def health(self):
         return self.request('GET','/system_stats', timeout=4)
 

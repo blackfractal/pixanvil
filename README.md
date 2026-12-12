@@ -83,6 +83,18 @@ Generate and History show a live progress bar with counts such as **Sampling · 
 
 `workflows/*.json` packages contain versioned execution graphs, model discovery rules, profiles, and explicit bindings from UI settings to node inputs. Installed nodes and model filenames are checked before enabling a workflow. SDXL, FLUX.1 Dev, and FLUX.1 Schnell are initial integrations because their weights are already on SPARK. They are not a claim that these are the best models available today.
 
+**SD 1.5 and A1111 checkpoints:** the **SD 1.5 · Classic** workflow (`sd15`) runs Stable Diffusion 1.5 and the checkpoints built on it. It lists every checkpoint in `checkpoints/sd15/` on SPARK, plus the stock `v1-5-pruned` file; copy a checkpoint into that folder and it appears in the Model menu on the next page load. Canvases are 512 to 768 pixels a side, the sampler is DPM++ 2M Karras, and negative prompts and phrase emphasis work as with SDXL. Seed variations, Refine and Upscale work on its results. Reading the settings from an A1111 PNG picks the matching checkpoint by name when exactly one installed file has that name. Not carried over from A1111: clip skip, separate VAE files and A1111's sampler list.
+
+**LoRAs, hypernetworks and embeddings** (SD 1.5 and SDXL workflows):
+
+- **Where the files go on SPARK:** `loras/sd15/` or `loras/sdxl/`, `embeddings/sd15/`, and `hypernetworks/` (SD 1.5 only). The folder decides which workflow offers a file; subfolders below it are kept and group the picker. Reload the page after copying.
+- **LoRAs** are chosen in a list under Model, never in the prompt. **Add a LoRA** adds a line with an on/off box, the file, a weight, ↑ ↓ to reorder and Remove. They are applied top to bottom. One weight sets the strength on both the model and the text encoder, as in A1111. A switched-off LoRA stays in the list and in the recipe and is left out of the render. A LoRA's trigger word, if it has one, still has to be typed in the prompt.
+- **Hypernetwork:** one at a time, with a weight, on SD 1.5.
+- **Embeddings:** type the embedding's name as a word in the prompt or negative prompt, as in A1111 (`easynegative`, any letter case, also inside emphasis brackets). PixAnvil sends it to ComfyUI as `embedding:sd15/easynegative`; the line under the negative prompt shows which names were found. The prompt is saved as typed.
+- **Recipes** keep the whole stack, so **Reuse settings** restores it. The viewer lists LoRAs, hypernetwork and embeddings.
+- **A1111 PNGs:** `<lora:name:weight>` and `<hypernet:name:weight>` tags are taken out of the prompt and become the stack. A name that matches no installed file for the workflow, or more than one, is reported and left out.
+- **Not there yet:** a command-line flag for LoRAs, FLUX LoRAs, separate model and text-encoder strengths, and LoRAs in the second-model refinement pass.
+
 Prompt presets can be saved/loaded/deleted. The current preset picker replaces prompt text and emphasis while retaining the current model/settings. SDXL offers one phrase-emphasis slider; FLUX hides unsupported weighting and negative-prompt controls. Seeds travel as decimal strings through the UI/API to preserve all 64 bits. A random seed is resolved before submission; batch members receive consecutive seeds.
 
 Read PNG settings from Generate to recover PixAnvil recipes or A1111 fields. Unknown metadata is preserved in the inspection result. Arbitrary ComfyUI graphs can be inspected but are not automatically converted into forms or executed. Imported settings must be reviewed for available models and workflow compatibility.

@@ -6,6 +6,8 @@ let workflows=[],presets=[],assets=[],selected=null,metadata=null,favorites=fals
 let sourceAsset=null,endAsset=null,toolCapabilities={};
 // A video workflow's reference images, in prompt order: the first is <Picture 1>. A null is a line still waiting for its image.
 let referenceAssets=[];
+// Add-ons to the checkpoint. LoRAs are applied in list order, each {name, weight, enabled}; one hypernetwork {name, weight} or none.
+let loraStack=[],hypernetworkChoice=null;
 let activeJobs=[],latestId='',latestAsset=null;
 // The take playing alone in the Branches panel, whose frames the arrow keys step through while it is showing.
 let frameClip=null;
@@ -90,6 +92,7 @@ function data(){
     frames:video?Number($('#duration').value):null,fps:null,
     operation,source_asset_id:['txt2img','ref2vid'].includes(operation)?null:sourceAsset?.id||null,end_asset_id:operation==='img2vid'?endAsset?.id||null:null,
     reference_asset_ids:['ref2vid','vid2vid'].includes(operation)?referenceAssets.filter(Boolean).map(a=>a.id):[],
+    loras:upscale?[]:loraStack.map(l=>({...l})),hypernetwork:upscale||!hypernetworkChoice?null:{...hypernetworkChoice},
     variation_seed:$('#variation-seed').value,variation_strength:Number($('#variation-strength').value),denoise:Number($('#denoise').value),scale:Number($('#upscale-factor').value),upscale_model:$('#upscale-model').value,
     refinement:!upscale&&!video&&$('#refinement-enabled').checked?{workflow:$('#refinement-workflow').value,model:$('#refinement-model').value,steps:Number($('#refinement-steps').value),denoise:Number($('#refinement-denoise').value)}:null};
 }
@@ -131,7 +134,15 @@ function showLength(){
 }
 $('#duration').oninput=showLength;
 $('#duration-default').onclick=()=>{$('#duration').value=$('#duration').dataset.default;showLength();};
-function loadRecipe(r){let wf=r.workflow&&workflows.some(w=>w.id===r.workflow)?r.workflow:null;if(!wf&&r.model&&r.operation!=='upscale'){const match=workflows.find(w=>w.models.includes(r.model));if(match)wf=match.id;else notice('The imported model is unavailable. Select a compatible installed model before generating.');}const source=sourceAsset,end=endAsset,references=referenceAssets;setMode(modeOf({...r,workflow:wf}),wf);sourceAsset=r.operation&&!['txt2img','ref2vid'].includes(r.operation)?source:null;endAsset=r.operation==='img2vid'?end:null;referenceAssets=['ref2vid','vid2vid'].includes(r.operation)?references:[];setModelOptions($('#workflow').value,r.model);$('#prompt').value=r.prompt||'';const w=workflows.find(w=>w.id===$('#workflow').value);$('#negative').value=w?.negative?(r.negative||''):'';$('#seed').value=r.seed??'-1';if(r.width&&r.height&&r.operation!=='edit')setDimensions(r.width,r.height);if(r.frames){$('#duration').value=r.frames;showLength();}$('#quality').value=Math.max(0,profiles.indexOf(r.quality||'quality'));$('#steps').value=r.operation==='upscale'?'':r.steps??'';$('#cfg').value=r.operation==='upscale'?'':r.cfg??'';$('#count').value=r.count||1;$('#emphasis-text').value=w?.emphasis?(r.emphasis?.[0]?.text||''):'';$('#emphasis-weight').value=r.emphasis?.[0]?.weight??1;
+// A1111 records a checkpoint by its name alone ("dreamshaper_8"); SPARK lists it with its folder and extension
+// ("sd15/dreamshaper_8.safetensors"). A name that fits exactly one installed model stands for that model.
+function installedModel(name){
+  if(!name||workflows.some(w=>w.models.includes(name)))return name;
+  const stem=m=>m.split('/').pop().replace(/\.[^.]+$/,'');
+  const found=[...new Set(workflows.flatMap(w=>w.models))].filter(m=>stem(m)===name);
+  return found.length===1?found[0]:name;
+}
+function loadRecipe(r){r={...r,model:installedModel(r.model)};let wf=r.workflow&&workflows.some(w=>w.id===r.workflow)?r.workflow:null;if(!wf&&r.model&&r.operation!=='upscale'){const match=workflows.find(w=>w.models.includes(r.model));if(match)wf=match.id;else notice('The imported model is unavailable. Select a compatible installed model before generating.');}const source=sourceAsset,end=endAsset,references=referenceAssets;setMode(modeOf({...r,workflow:wf}),wf);sourceAsset=r.operation&&!['txt2img','ref2vid'].includes(r.operation)?source:null;endAsset=r.operation==='img2vid'?end:null;referenceAssets=['ref2vid','vid2vid'].includes(r.operation)?references:[];loadAdapters(r);setModelOptions($('#workflow').value,r.model);$('#prompt').value=r.prompt||'';const w=workflows.find(w=>w.id===$('#workflow').value);$('#negative').value=w?.negative?(r.negative||''):'';$('#seed').value=r.seed??'-1';if(r.width&&r.height&&r.operation!=='edit')setDimensions(r.width,r.height);if(r.frames){$('#duration').value=r.frames;showLength();}$('#quality').value=Math.max(0,profiles.indexOf(r.quality||'quality'));$('#steps').value=r.operation==='upscale'?'':r.steps??'';$('#cfg').value=r.operation==='upscale'?'':r.cfg??'';$('#count').value=r.count||1;$('#emphasis-text').value=w?.emphasis?(r.emphasis?.[0]?.text||''):'';$('#emphasis-weight').value=r.emphasis?.[0]?.weight??1;
   $('#variation-seed').value=r.variation_seed??'-1';$('#variation-strength').value=r.variation_strength??.15;$('#denoise').value=r.denoise??.25;$('#upscale-factor').value=r.scale||2;if(r.upscale_model)$('#upscale-model').value=r.upscale_model;
   $('#refinement-enabled').checked=!!r.refinement;$('#refinement-workflow').value=r.refinement?.workflow||'sdxl';refinementModels(r.refinement?.model);$('#refinement-steps').value=r.refinement?.steps||20;$('#refinement-denoise').value=r.refinement?.denoise??.25;updateOperation();if(['img2vid','vid2vid'].includes(r.operation)&&r.width&&r.height)setDimensions(r.width,r.height);updateLabels();saveDraft();
 }
@@ -172,6 +183,88 @@ function showReferences(w){
   $('#add-reference').title=full?`This workflow takes up to ${max} reference images`:waiting?'Fill the empty line first':'Add a line for another reference image';
 }
 $('#add-reference').onclick=()=>{referenceAssets.push(null);updateOperation();};
+// LoRAs and hypernetworks are chosen here, never in the prompt. Each workflow lists the ones installed for its model
+// family (SPARK's folders decide that), so switching family drops what the new one cannot load.
+const fileName=name=>name.split('/').pop();
+const shortName=name=>fileName(name).replace(/\.(safetensors|ckpt|pt|pth|bin)$/i,'');
+// A name saved elsewhere (an A1111 PNG says "add_detail") stands for the one installed file with that name.
+function installedName(name,list){
+  if(list.includes(name))return name;
+  const found=list.filter(n=>shortName(n)===name);
+  return found.length===1?found[0]:null;
+}
+function adapterOptions(names){
+  const groups=new Map();
+  for(const name of names){const folder=name.split('/').slice(1,-1).join(' / ');if(!groups.has(folder))groups.set(folder,[]);groups.get(folder).push(name);}
+  return [...groups].flatMap(([folder,items])=>{
+    const options=items.map(name=>{const o=el('option','',shortName(name));o.value=name;return o;});
+    if(!folder)return options;
+    const group=el('optgroup');group.label=folder;group.append(...options);return [group];
+  });
+}
+function showAdapters(w){
+  const loras=w?.loras;
+  $('#adapter-section').hidden=!loras;
+  if(!loras){loraStack=[];hypernetworkChoice=null;return;}
+  loraStack=loraStack.filter(l=>loras.includes(l.name));
+  const changed=()=>{updateOperation();saveDraft();};
+  const button=(text,title,action,disabled=false)=>{const b=el('button','text-button',text);b.type='button';b.title=title;b.disabled=disabled;b.onclick=action;return b;};
+  const move=(index,by)=>{loraStack.splice(index+by,0,...loraStack.splice(index,1));changed();};
+  $('#lora-list').replaceChildren(...loraStack.map((lora,index)=>{
+    const line=el('div','lora-line'+(lora.enabled?'':' off'));
+    const on=el('input');on.type='checkbox';on.checked=lora.enabled;on.title='Use this LoRA. Switched off, it stays in the list and is left out of the render';
+    on.onchange=()=>{lora.enabled=on.checked;changed();};
+    const pick=el('select');pick.title='The LoRA file';pick.append(...adapterOptions(loras));pick.value=lora.name;
+    pick.onchange=()=>{lora.name=pick.value;saveDraft();};
+    const weight=el('input');weight.type='number';weight.min=-5;weight.max=5;weight.step=.05;weight.value=lora.weight;
+    weight.title='How strongly this LoRA is applied: 0 has no effect, 1 is full strength. One weight for the model and the text encoder, as in A1111';
+    weight.onchange=()=>{lora.weight=Number(weight.value)||0;saveDraft();};
+    line.append(on,pick,weight,button('↑','Apply this LoRA earlier',()=>move(index,-1),index===0),
+      button('↓','Apply this LoRA later',()=>move(index,1),index===loraStack.length-1),
+      button('Remove','Take this LoRA out of the list',()=>{loraStack.splice(index,1);changed();}));
+    return line;
+  }));
+  $('#add-lora').disabled=!loras.length||loraStack.length>=16;
+  $('#lora-note').textContent=!loras.length?`No LoRAs are installed for this workflow. Copy them into loras/${w.adapters.loras} on SPARK and reload the page.`:loraStack.length?'Applied top to bottom. Nothing is added to the prompt; a LoRA that has a trigger word still needs it typed there.':'';
+  const networks=w.hypernetworks||[];
+  if(hypernetworkChoice&&!networks.includes(hypernetworkChoice.name))hypernetworkChoice=null;
+  $('#hypernetwork-row').hidden=!networks.length;
+  const none=el('option','','None');none.value='';
+  $('#hypernetwork').replaceChildren(none,...networks.map(name=>{const o=el('option','',shortName(name));o.value=name;return o;}));
+  $('#hypernetwork').value=hypernetworkChoice?.name||'';$('#hypernetwork-weight').value=hypernetworkChoice?.weight??1;
+  $('#hypernetwork-weight').disabled=!hypernetworkChoice;
+}
+$('#add-lora').onclick=()=>{
+  const loras=chosenWorkflow().loras,used=new Set(loraStack.map(l=>l.name));
+  loraStack.push({name:loras.find(n=>!used.has(n))||loras[0],weight:1,enabled:true});updateOperation();saveDraft();
+};
+$('#hypernetwork').onchange=()=>{hypernetworkChoice=$('#hypernetwork').value?{name:$('#hypernetwork').value,weight:Number($('#hypernetwork-weight').value)||0}:null;updateOperation();saveDraft();};
+$('#hypernetwork-weight').onchange=()=>{if(hypernetworkChoice)hypernetworkChoice.weight=Number($('#hypernetwork-weight').value)||0;saveDraft();};
+// Settings from a recipe or an A1111 PNG: each add-on is matched to an installed file, and any that is not installed is named and left out.
+function loadAdapters(r){
+  const w=chosenWorkflow(),missing=[];
+  loraStack=[];hypernetworkChoice=null;
+  for(const lora of r.loras||[]){
+    const name=w?.loras?installedName(lora.name,w.loras):null;
+    if(name)loraStack.push({name,weight:lora.weight??1,enabled:lora.enabled!==false});else missing.push(lora.name);
+  }
+  if(r.hypernetwork){
+    const name=w?.hypernetworks?installedName(r.hypernetwork.name,w.hypernetworks):null;
+    if(name)hypernetworkChoice={name,weight:r.hypernetwork.weight??1};else missing.push(r.hypernetwork.name);
+  }
+  if(missing.length)notice(`Not installed for this workflow, so left out: ${missing.join(', ')}`);
+}
+// A word in the prompt that is the name of an installed embedding is used as that embedding (the server applies the same rule).
+function showEmbeddings(){
+  const names=(!videoMode()&&chosenWorkflow()?.embeddings||[]).map(fileName),words=new Map(names.map(n=>[n.toLowerCase(),n])),found=[];
+  $('#embedding-note').hidden=!names.length;if(!names.length)return;
+  const escaped=[...words.keys()].sort((a,b)=>b.length-a.length).map(word=>word.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
+  for(const match of `${$('#prompt').value}\n${$('#negative').value}`.matchAll(new RegExp(`(?<![\\w:/.-])(?:${escaped.join('|')})(?![\\w/-]|\\.\\w)`,'gi'))){
+    const name=words.get(match[0].toLowerCase());if(!found.includes(name))found.push(name);
+  }
+  $('#embedding-note').textContent=found.length?`Embeddings in use: ${found.join(', ')}`:`Embeddings installed: ${names.join(', ')}. Type a name in the prompt or negative prompt to use one.`;
+}
+for(const id of ['prompt','negative'])$('#'+id).addEventListener('input',showEmbeddings);
 // A clip that follows a video starts out as long as that video, or the closest shorter length the model accepts.
 function fitLength(asset){
   const w=chosenWorkflow(),lengths=videoLengths(w);
@@ -202,6 +295,7 @@ function updateOperation(){
   // A video to follow comes from the gallery; Import files brings an outside one in first.
   $('#source-upload').hidden=follows;
   showReferences(video?w:null);
+  showAdapters(w);showEmbeddings();
   showSlot('end',endAsset,video&&!!w?.end_image,'END IMAGE · OPTIONAL','The clip finishes on this image. Choose or drop a file here; use it alone or with a start image.');
   $('#variation-controls').hidden=!variation;$('#denoise-controls').hidden=op!=='refine';$('#upscale-controls').hidden=!upscale;
   $('#direction-controls').hidden=upscale;$('#sampler-controls').hidden=upscale;$('#prompt').disabled=upscale;
@@ -508,7 +602,7 @@ function openAsset(a){selected=a;markSeen([a]);const video=isVideo(a),file=`/api
   viewerClip=video?{fps:a.recipe.fps}:null;
   if(video)api(`/assets/${a.id}/frames`).then(f=>{if(selected?.id===a.id)viewerClip={fps:f.fps};}).catch(()=>{});
   if(video){withSound($('#full-video'));if(!$('#full-video').src.endsWith(file)){$('#full-video').poster=`/api/assets/${a.id}/thumbnail`;$('#full-video').src=file;}}else{$('#full-video').removeAttribute('src');$('#full-image').src=file;$('#full-image').alt=a.recipe.prompt;}
-  $('#image-prompt').textContent=a.recipe.prompt;$('#image-details').replaceChildren();const details={Operation:a.recipe.operation||'txt2img',Model:a.recipe.model,Seed:a.recipe.seed,Size:`${a.width} × ${a.height}`,Steps:a.recipe.steps,Guidance:a.recipe.cfg,Workflow:a.recipe.workflow,File:a.path};if(video)details.Length=`${clipSeconds(a.recipe)} s · ${a.recipe.frames} frames at ${a.recipe.fps} fps`;if(a.recipe.operation==='variation'){details['Variation seed']=a.recipe.variation_seed;details.Strength=a.recipe.variation_strength;}if(a.recipe.operation==='refine')details.Denoise=a.recipe.denoise;if(a.recipe.refinement)details['Second model']=a.recipe.refinement.model;for(const [k,v]of Object.entries(details)){ $('#image-details').append(el('dt','',k),el('dd','',String(v)));}$('#image-recipe').textContent=JSON.stringify(a.recipe,null,2);$('#download-image').href=file;$('#download-image').download=a.id+(video?'.mp4':'.png');$('#download-image').textContent=video?'Download MP4':'Download PNG';$('#refine-image').disabled=$('#upscale-image').disabled=$('#animate-image').disabled=$('#edit-image').disabled=$('#reference-image').disabled=video;$('#restyle-image').hidden=!video;$('#frame-image').hidden=!video;showFrameButtons(a);$('#reuse-image').disabled=a.recipe.operation==='sequence'||(video&&a.recipe.operation==='import');$('#favorite-image').textContent=a.favorite?'♥ Favorited':'♡ Favorite';$('#parent-image').hidden=!a.recipe.parent_asset_id;$('#vary-image').disabled=video||!['txt2img','variation'].includes(a.recipe.operation||'txt2img');run(updateBranchButton)(a);if(!$('#viewer').open)$('#viewer').showModal();}
+  $('#image-prompt').textContent=a.recipe.prompt;$('#image-details').replaceChildren();const details={Operation:a.recipe.operation||'txt2img',Model:a.recipe.model,Seed:a.recipe.seed,Size:`${a.width} × ${a.height}`,Steps:a.recipe.steps,Guidance:a.recipe.cfg,Workflow:a.recipe.workflow,File:a.path};if(video)details.Length=`${clipSeconds(a.recipe)} s · ${a.recipe.frames} frames at ${a.recipe.fps} fps`;if(a.recipe.operation==='variation'){details['Variation seed']=a.recipe.variation_seed;details.Strength=a.recipe.variation_strength;}if(a.recipe.operation==='refine')details.Denoise=a.recipe.denoise;if(a.recipe.refinement)details['Second model']=a.recipe.refinement.model;if(a.recipe.loras?.length)details.LoRAs=a.recipe.loras.map(l=>`${shortName(l.name)} × ${l.weight}${l.enabled===false?' (off)':''}`).join(', ');if(a.recipe.hypernetwork)details.Hypernetwork=`${shortName(a.recipe.hypernetwork.name)} × ${a.recipe.hypernetwork.weight}`;if(a.recipe.embeddings?.length)details.Embeddings=a.recipe.embeddings.map(fileName).join(', ');for(const [k,v]of Object.entries(details)){ $('#image-details').append(el('dt','',k),el('dd','',String(v)));}$('#image-recipe').textContent=JSON.stringify(a.recipe,null,2);$('#download-image').href=file;$('#download-image').download=a.id+(video?'.mp4':'.png');$('#download-image').textContent=video?'Download MP4':'Download PNG';$('#refine-image').disabled=$('#upscale-image').disabled=$('#animate-image').disabled=$('#edit-image').disabled=$('#reference-image').disabled=video;$('#restyle-image').hidden=!video;$('#frame-image').hidden=!video;showFrameButtons(a);$('#reuse-image').disabled=a.recipe.operation==='sequence'||(video&&a.recipe.operation==='import');$('#favorite-image').textContent=a.favorite?'♥ Favorited':'♡ Favorite';$('#parent-image').hidden=!a.recipe.parent_asset_id;$('#vary-image').disabled=video||!['txt2img','variation'].includes(a.recipe.operation||'txt2img');run(updateBranchButton)(a);if(!$('#viewer').open)$('#viewer').showModal();}
 // The open video's frame rate, read from its file (GET /api/assets/{id}/frames), for comma and period.
 let viewerClip=null;
 $('#viewer').addEventListener('keydown',e=>{
@@ -543,7 +637,7 @@ async function deleteRecord(path,question){
 function resetForm(){
   editingJob=null;editLocked=false;stashedDraft=null;showEditing();
   localStorage.removeItem('pixanvil-draft');
-  sourceAsset=null;endAsset=null;referenceAssets=[];optionsWorkflow='';
+  sourceAsset=null;endAsset=null;referenceAssets=[];loraStack=[];hypernetworkChoice=null;optionsWorkflow='';
   $('#generation-form').reset();$('#search').value='';
   if(workflows.length){setMode('image','flux-dev');setModelOptions($('#workflow').value);refinementModels();}
   updateLabels();

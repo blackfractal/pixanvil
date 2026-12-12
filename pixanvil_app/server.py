@@ -43,6 +43,19 @@ class Emphasis(BaseModel):
     weight: float = Field(ge=0.1,le=2)
 
 
+class Lora(BaseModel):
+    # As ComfyUI lists it: the path under its loras folder, such as sd15/styles/name.safetensors.
+    name: str = Field(min_length=1,max_length=300)
+    # One weight, as in A1111: it sets the strength on the model and on the text encoder.
+    weight: float = Field(default=1,ge=-5,le=5)
+    enabled: bool = True
+
+
+class Hypernetwork(BaseModel):
+    name: str = Field(min_length=1,max_length=300)
+    weight: float = Field(default=1,ge=-5,le=5)
+
+
 class Refinement(BaseModel):
     workflow: Literal['sdxl','flux-dev'] = 'sdxl'
     model: str = ''
@@ -81,6 +94,9 @@ class Generation(BaseModel):
     scale: Literal[2,4] = 2
     upscale_model: str = ''
     refinement: Refinement | None = None
+    # Applied to the checkpoint in this order, then the hypernetwork.
+    loras: list[Lora] = Field(default_factory=list,max_length=16)
+    hypernetwork: Hypernetwork | None = None
 
     @field_validator('width','height')
     @classmethod
@@ -244,7 +260,7 @@ def make_app(state=None, worker=True, client_factory=Comfy):
     engine=Engine(store,config,client_factory)
     startup={'state':'idle','message':''}
     start_lock=threading.Lock()
-    cached={'info':None,'time':0,'url':None}
+    cached={'info':None,'embeddings':[],'time':0,'url':None}
 
     @asynccontextmanager
     async def lifespan(app):
@@ -281,8 +297,14 @@ def make_app(state=None, worker=True, client_factory=Comfy):
     def info():
         url=config.data['comfy_url']
         if cached['info'] is None or cached['url']!=url or time.monotonic()-cached['time']>30:
-            cached.update(info=client_factory(url).info(),url=url,time=time.monotonic())
+            client=client_factory(url)
+            cached.update(info=client.info(),embeddings=client.embeddings(),url=url,time=time.monotonic())
         return cached['info']
+
+    def embeddings():
+        """The embedding names ComfyUI has installed, read together with its node list."""
+        info()
+        return cached['embeddings']
 
     @app.get('/api/health')
     def health(): return {'app':'pixanvil','version':'0.1.0','library':config.data['library']}
@@ -392,7 +414,7 @@ def make_app(state=None, worker=True, client_factory=Comfy):
 
     @app.get('/api/workflows')
     def workflows():
-        try: return {'items':catalog(info())}
+        try: return {'items':catalog(info(),embeddings())}
         except Exception as exc: raise HTTPException(503,'ComfyUI unavailable: '+str(exc))
 
     @app.get('/api/image-tools')
@@ -490,7 +512,7 @@ def make_app(state=None, worker=True, client_factory=Comfy):
                 if count!=1: raise ValueError('Upscaling produces one image at a time')
                 recipe,graph=compile_upscale(data,source,definitions)
             else:
-                recipe,graph=compile_recipe(data,definitions)
+                recipe,graph=compile_recipe(data,definitions,embeddings=embeddings())
             try:
                 stats=client_factory(config.data['comfy_url']).health()
                 data['environment']={'system':stats.get('system',{}),'devices':stats.get('devices',[])}
@@ -502,7 +524,7 @@ def make_app(state=None, worker=True, client_factory=Comfy):
                 item={**data,'seed':str((base+i)%(2**64))}
                 if data['operation']=='variation':
                     item.update(seed=str(base),variation_seed=str((int(data['variation_seed'])+i)%(2**64)))
-                rec,g=compile_upscale(item,source,definitions) if data['operation']=='upscale' else compile_recipe(item,definitions)
+                rec,g=compile_upscale(item,source,definitions) if data['operation']=='upscale' else compile_recipe(item,definitions,embeddings=embeddings())
                 prepared.append((rec,g))
             return prepared,snapshots
         except ValueError as exc: raise HTTPException(422,str(exc))

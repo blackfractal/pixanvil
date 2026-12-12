@@ -50,6 +50,9 @@ def test_stop_ends_a_background_server(tmp_path):
             try:
                 if httpx.get(f'http://127.0.0.1:{port}/api/health',trust_env=False).status_code==200: break
             except httpx.ConnectError: time.sleep(.2)
+        # A second serve on the same port says the server is already up and ends without an error.
+        second=subprocess.run([sys.executable,str(ROOT/'pixanvil.py'),'serve','--port',str(port)],env=env,capture_output=True,text=True,timeout=30)
+        assert second.returncode==0 and 'already running' in second.stdout and not second.stderr
         stop=[sys.executable,str(ROOT/'pixanvil.py'),'stop','--port',str(port)]
         result=subprocess.run(stop,env=env,capture_output=True,text=True,timeout=30)
         assert result.returncode==0,result.stdout+result.stderr

@@ -3,6 +3,7 @@
   "family":"sdxl", "emphasis":true, "negative":true,
   "model_source":["CheckpointLoaderSimple","ckpt_name"],
   "model_contains":["sd_xl","dreamshaperXL_alpha"],
+  "adapters":{"model":["1",0],"clip":["1",1],"model_inputs":[["5","model"]],"clip_inputs":[["2","clip"],["3","clip"]],"loras":"sdxl/"},
   "profiles":{"fast":{"steps":16,"cfg":6},"balanced":{"steps":24,"cfg":6},"quality":{"steps":32,"cfg":6},"maximum":{"steps":40,"cfg":6}},
   "bindings":{"model":[["1","ckpt_name"]],"prompt":[["2","text"]],"negative":[["3","text"]],"width":[["4","width"]],"height":[["4","height"]],"seed":[["5","seed"]],"steps":[["5","steps"]],"cfg":[["5","cfg"]]},
   "graph":{

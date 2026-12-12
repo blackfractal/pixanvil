@@ -96,6 +96,21 @@ def test_image_recipe_keeps_image_defaults():
     assert recipe['frames'] is None and recipe['fps'] is None
 
 
+def test_sd15_checkpoints_are_found_by_folder_and_kept_apart_from_sdxl():
+    info=object_info()
+    models=['sd_xl_base_1.0.safetensors','sd15/dreamshaper_8.safetensors','sd15/revAnimated_v122EOL.safetensors','v1-5-pruned-emaonly-fp16.safetensors']
+    info['CheckpointLoaderSimple']['input']['required']['ckpt_name']=[models]
+    entries={c['id']:c for c in catalog(info)}
+    assert entries['sd15']['available'] and entries['sd15']['models']==models[1:]
+    assert entries['sdxl']['models']==models[:1]
+    data=Generation(prompt='a knight',negative='blurry',workflow='sd15',model='sd15/revAnimated_v122EOL.safetensors').model_dump()
+    recipe,graph=compile_recipe(data,info)
+    assert (recipe['width'],recipe['height'],recipe['steps'],recipe['cfg'],recipe['sampler'],recipe['scheduler'])==(512,512,30,7,'dpmpp_2m','karras')
+    assert graph['1']['inputs']['ckpt_name']=='sd15/revAnimated_v122EOL.safetensors' and graph['3']['inputs']['text']=='blurry'
+    assert graph['4']['inputs']['width']==512
+    with pytest.raises(ValueError,match='not compatible'): compile_recipe({**data,'model':'sd_xl_base_1.0.safetensors'},info)
+
+
 @pytest.mark.parametrize('values',[
     {'frames':100},{'frames':17},{'seed':'2147483648'},
     {'refinement':{'workflow':'sdxl'}},{'operation':'refine','source_asset_id':'missing'}])

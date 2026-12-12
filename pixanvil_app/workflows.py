@@ -1,5 +1,6 @@
 import copy
 import json
+import re
 import secrets
 from pathlib import Path
 from .comfy import choices
@@ -41,7 +42,37 @@ def validate_graph(graph, info):
     return sorted(set(errors))
 
 
-def catalog(info):
+def installed_adapters(package, info, embeddings):
+    """What a workflow can add to its checkpoint, from what is installed: LoRAs and embeddings in the workflow's
+    folder (`sd15/`, `sdxl/`), and every hypernetwork where the model family has them. Empty for a workflow
+    that takes none."""
+    adapters = package.get('adapters')
+    if not adapters:
+        return {}
+    def inside(names, folder): return [n for n in names if folder and n.startswith(folder)]
+    return {'loras': inside(choices(info,'LoraLoader','lora_name'), adapters.get('loras')),
+            'hypernetworks': choices(info,'HypernetworkLoader','hypernetwork_name') if adapters.get('hypernetworks') else [],
+            'embeddings': inside(embeddings, adapters.get('embeddings'))}
+
+
+def use_embeddings(text, names):
+    """(text for ComfyUI, embeddings used). A whole word that is the name of an installed embedding, in any letter
+    case, becomes `embedding:<folder/name>`, the form ComfyUI reads. A1111 takes the bare word, so prompts carry
+    over unchanged. `names` are as ComfyUI lists them, folder included."""
+    by_word = {name.rsplit('/',1)[-1].lower(): name for name in names}
+    if not by_word:
+        return text, []
+    used = []
+    def swap(match):
+        name = by_word[match[0].lower()]
+        if name not in used: used.append(name)
+        return 'embedding:'+name
+    words = '|'.join(re.escape(word) for word in sorted(by_word, key=len, reverse=True))
+    # Not inside a longer word, a path or a file name, nor a name already written as embedding:<name>.
+    return re.sub(rf'(?<![\w:/.-])(?:{words})(?![\w/-]|\.\w)', swap, text, flags=re.IGNORECASE), used
+
+
+def catalog(info, embeddings=()):
     results = []
     for package in packages().values():
         node, field = package['model_source']
@@ -58,7 +89,7 @@ def catalog(info):
         if 'control_video' in package:
             # The page needs only the kinds of guidance on offer, not their nodes.
             entry['control_video'] = {'types':{key:kind['label'] for key,kind in package['control_video']['types'].items()}}
-        results.append(entry | {'models':models,'available':not errors,'issues':errors})
+        results.append(entry | installed_adapters(package,info,embeddings) | {'models':models,'available':not errors,'issues':errors})
     return results
 
 
@@ -90,12 +121,13 @@ def control_clip(data, seconds):
     return width, height, frames, fps
 
 
-def compile_recipe(values, info, advanced=True):
+def compile_recipe(values, info, advanced=True, embeddings=()):
+    """(recipe, ComfyUI graph) for a request. `embeddings` are the embedding names ComfyUI has installed."""
     data = copy.deepcopy(values)
     package = packages().get(data['workflow'])
     if not package:
         raise ValueError('Unknown workflow')
-    entry = next(c for c in catalog(info) if c['id']==data['workflow'])
+    entry = next(c for c in catalog(info,embeddings) if c['id']==data['workflow'])
     if not entry['available']:
         raise ValueError('; '.join(entry['issues']))
     data['model'] = data.get('model') or entry['models'][0]
@@ -173,6 +205,23 @@ def compile_recipe(values, info, advanced=True):
         data['seed'] = str(int(data['seed']))
     if seed_max and int(data['seed'])>seed_max:
         raise ValueError(f'This workflow accepts seeds up to {seed_max}')
+    # The prompt is saved as typed; a recipe names the embeddings its words stood for only when there are some.
+    resolved_prompt, used = use_embeddings(resolved_prompt, entry.get('embeddings',[]))
+    resolved_negative, used_negative = use_embeddings(data['negative'], entry.get('embeddings',[]))
+    if used or used_negative:
+        data['embeddings'] = used+[name for name in used_negative if name not in used]
+        data['resolved_negative'] = resolved_negative
+    adapters = package.get('adapters')
+    loras, hypernetwork = data.get('loras') or [], data.get('hypernetwork')
+    if (loras or hypernetwork) and not adapters:
+        raise ValueError('This workflow does not take LoRAs or hypernetworks')
+    # A LoRA that is switched off stays in the recipe and out of the render, so it need not be installed.
+    active = [lora for lora in loras if lora.get('enabled',True)]
+    for lora in active:
+        if lora['name'] not in entry['loras']:
+            raise ValueError('LoRA is not installed for this workflow: '+lora['name'])
+    if hypernetwork and hypernetwork['name'] not in entry['hypernetworks']:
+        raise ValueError('Hypernetwork is not installed for this workflow: '+hypernetwork['name'])
     data['schema_version'] = 1
     data['workflow_version'] = package['version']
     data['resolved_prompt'] = resolved_prompt
@@ -180,10 +229,24 @@ def compile_recipe(values, info, advanced=True):
     data['scheduler'] = package.get('scheduler') or ('simple' if package['family']=='flux' else 'karras')
     graph = copy.deepcopy(package['graph'])
     for field, bindings in package['bindings'].items():
-        value = resolved_prompt if field=='prompt' else data.get(field,'')
+        value = resolved_prompt if field=='prompt' else resolved_negative if field=='negative' else data.get(field,'')
         if field=='seed': value=int(value)
         for node, key in bindings:
             graph[node]['inputs'][key]=value
+    if active or hypernetwork:
+        # Each LoRA changes the checkpoint and its text encoder and hands both to the next, in stack order; a
+        # hypernetwork then changes the model alone. Whatever read the checkpoint now reads the end of that chain.
+        model, clip = list(adapters['model']), list(adapters['clip'])
+        for index, lora in enumerate(active):
+            graph[f'lora-{index}'] = {'class_type':'LoraLoader','inputs':{'model':model,'clip':clip,'lora_name':lora['name'],
+                                      'strength_model':lora['weight'],'strength_clip':lora['weight']}}
+            model, clip = [f'lora-{index}',0], [f'lora-{index}',1]
+        if hypernetwork:
+            graph['hypernetwork'] = {'class_type':'HypernetworkLoader','inputs':{'model':model,
+                                     'hypernetwork_name':hypernetwork['name'],'strength':hypernetwork['weight']}}
+            model = ['hypernetwork',0]
+        for node, key in adapters['model_inputs']: graph[node]['inputs'][key] = model
+        for node, key in adapters['clip_inputs']: graph[node]['inputs'][key] = clip
     if operation=='edit':
         graph[source['node']]['inputs'][source['input']] = 'pixanvil/'+data['input_name']
     if operation=='img2vid':
