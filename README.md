@@ -40,6 +40,9 @@ python pixanvil.py generate "A wizard casts a spell in a stone courtyard. Crackl
 # Animate a still image: the clip opens on it (a file is imported into the gallery first)
 python pixanvil.py generate "He thrusts his arm forward and casts the spell, a crackling roar" --workflow minimax-h3-video --source C:\path	o\image.png
 
+# The same on Wan 2.2: a silent 5-second clip at 16 fps (about two minutes on SPARK)
+python pixanvil.py generate "He thrusts his arm forward and casts the spell" --workflow wan22-video --source <asset-id>
+
 # Change an image by instruction, using a gallery asset id as the source
 python pixanvil.py generate "Change the cloak to crimson red. Keep everything else the same." --workflow qwen-image-edit --source <asset-id>
 
@@ -59,7 +62,7 @@ python pixanvil.py status
 
 Windows also supports `.\pixanvil.cmd generate "your prompt"`. The Python commands above are the canonical entry points. A command can use `--no-browser` and `--port 8790`; `generate --timeout` controls how long the terminal waits, not the lifetime of a submitted job. `generate --json` prints one JSON result (asset ids, file paths, seeds) on stdout and sends progress to stderr, for scripts and agents.
 
-Open **http://127.0.0.1:8790**. Gallery, Generate, History, and Settings are functional, including seed variations, image-to-image refinement, second-model passes, and RealESRGAN upscaling. Video with sound is available through the Sulphur and MiniMax H3 workflows, and MiniMax H3 can also animate a still image (see Video below). Images can be changed by instruction with Qwen Image Edit (see Image tools). A/B comparison, full folder/collection organization, adapters (LoRAs, hypernetworks), and realtime painting remain later modules.
+Open **http://127.0.0.1:8790**. Gallery, Generate, History, and Settings are functional, including seed variations, image-to-image refinement, second-model passes, and RealESRGAN upscaling. Video with sound is available through the Sulphur and MiniMax H3 workflows; MiniMax H3 and Wan 2.2 (silent) can animate a still image (see Video below). Images can be changed by instruction with Qwen Image Edit (see Image tools). A/B comparison, full folder/collection organization, adapters (LoRAs, hypernetworks), and realtime painting remain later modules.
 
 ## Connection and storage
 
@@ -88,16 +91,29 @@ The frontend uses native JavaScript modules and CSS, served directly by FastAPI.
 
 ## Video
 
-Two video workflows are available in Generate and on the command line. Both produce an H.264 MP4 at 24 fps with a generated audio track; describe sounds and speech in the prompt. Every speed/quality profile uses eight steps for both.
+Four video workflows are available in Generate and on the command line. All produce an H.264 MP4. Sulphur and the two MiniMax H3 workflows run at 24 fps with a generated audio track (describe sounds and speech in the prompt) and use eight steps for every speed/quality profile. Wan 2.2 runs at 16 fps, is silent, always starts from an image, and uses four steps.
 
 | Workflow | Model | Canvases | Lengths | Notes |
 |---|---|---|---|---|
 | **Sulphur · Video** (`sulphur-video`) | Sulphur, an LTX 2.3 fine-tune (`sulphur_distil-Q6_K.gguf`), through the `ComfyUI_LTX2_SM` custom node | 768 × 512, 512 × 768, 640 × 640 | 25 to 241 frames (1.0 to 10.0 s), 8n+1 | Negative prompt supported; an empty one is replaced by the package default because the encoder node fails without it. Seeds limited to 0–2147483647. |
 | **MiniMax H3 · Video** (`minimax-h3-video`) | MiniMax H3 with its 8-step turbo LoRA, on ComfyUI's built-in nodes | 832 × 448, 448 × 832, 768 × 768, 1344 × 768 | 56 to 362 frames (2.3 to 15.1 s), 17n+5 | No negative prompt. Stereo 32 kHz audio. Check the MiniMax H3 Community License before use: it excludes some territories. |
+| **Wan 2.2 · Image to video** (`wan22-video`) | Wan 2.2 I2V A14B, high-noise and low-noise models (Kijai's fp8 files) with the 4-step Lightning LoRAs, on ComfyUI's built-in nodes | 832 × 448, 448 × 832, 640 × 640, 1280 × 704 | 33 to 81 frames (2.1 to 5.1 s at 16 fps), 4n+1 | Needs a start image; an end image is optional. No sound, no negative prompt. Two passes: steps 1-2 on the high-noise model, 3-4 on the low-noise model. |
 
-Each video package in `workflows/` declares its own canvases and frame-count rule. The Generate page lists every length the rule allows, with its exact time at 24 fps; `--frames` accepts the same values.
+| **MiniMax H3 · Reference** (`minimax-h3-reference`) | MiniMax H3 reference model (`ref2va`) with its 4-step turbo LoRA, and the H3 Fun ControlNet when a video is followed | 832 × 448, 448 × 832, 768 × 768, 1344 × 768 | 56 to 362 frames (2.3 to 15.1 s), 17n+5 | Needs at least one reference image or a video to follow. No negative prompt. Stereo audio, newly generated. Same license as H3. |
 
-- **Start and end images (MiniMax H3 only):** with the H3 workflow selected, Generate shows two optional slots, **Start image** and **End image**. Fill either or both with **Choose an image file** (the file is imported into the gallery first), or open a gallery image and choose **Animate** to set it as the start image. The clip opens on the start image and finishes on the end image; the prompt describes the motion and sound. With both slots empty it is plain text-to-video. On the command line use `--source` and `--end`. By default the canvas matches the image's shape at about half a megapixel (a 5:4 image becomes 768 × 640); picking a listed canvas center-crops the image to it. An end image is cropped to the same canvas; with only an end image the canvas follows that image. The result links back to its source with **View source**. Sulphur has not been tested for this and does not offer it.
+Each video package in `workflows/` declares its own canvases, frame rate and frame-count rule. The Generate page lists every length the rule allows, with its exact time at the model's frame rate; `--frames` accepts the same values.
+
+- **Start and end images (MiniMax H3 and Wan 2.2):** with one of these workflows selected, Generate shows two slots (optional for H3; Wan 2.2 needs at least one of them), **Start image** and **End image**. Fill either or both with **Choose an image file** (the file is imported into the gallery first), or open a gallery image and choose **Animate** to set it as the start image. The clip opens on the start image and finishes on the end image; the prompt describes the motion and sound. With both slots empty H3 makes plain text-to-video; Wan 2.2 cannot, and Generate stays disabled until an image is added. On the command line use `--source` and `--end`. By default the canvas matches the image's shape at about half a megapixel (a 5:4 image becomes 768 × 640); picking a listed canvas center-crops the image to it. An end image is cropped to the same canvas; with only an end image the canvas follows that image. The result links back to its source with **View source**. Sulphur has not been tested for this and does not offer it.
+- **Reference images (MiniMax H3 · Reference):** the clip shows what is in the images (a character, an object, a place) without starting on them.
+  - **The list:** Generate shows one line per reference image, tagged `<Picture 1>`, `<Picture 2>`, … Use those tags in the prompt: "`<Picture 1>` walks through the forest of `<Picture 2>`". **Add another reference image** opens a new empty line, up to nine; fill it with a file, a gallery image or a dropped file. Removing a line renumbers the ones after it.
+  - **From the gallery:** open an image and choose **Use as reference**.
+  - **Command line:** `--reference <asset id or file>`, repeated in tag order.
+- **Following a video (MiniMax H3 · Reference):** attach a clip as **Video to follow** (from the gallery, or **Restyle** on an open clip) and the new clip keeps its motion and outlines while the prompt, and any reference images, decide how it looks.
+  - **What is taken from the video:** its edges (Canny), fed to the H3 Fun ControlNet. Depth and pose are planned; the workflow file lists guidance kinds under `control_video.types`.
+  - **Size and length:** the canvas defaults to the video's shape and the length to the video's, shortened to a length H3 accepts (at most 15 s). PixAnvil cuts the video to that canvas, length and 24 fps on this PC before sending it, so a long or high-resolution source costs SPARK nothing extra, and a 16 or 30 fps source keeps its speed.
+  - **Sound:** the source's soundtrack is not kept; H3 generates new audio.
+  - **Command line:** `--follow <clip asset id>`, with or without `--reference`.
+  - **Branches:** a reference clip or a restyled clip does not start on its inputs, so it joins Branches the way a text-to-video clip does: once one of its frames is saved or it is added by hand.
 - **First frame:** open a clip and choose **First frame** to add its opening frame to the gallery as an image, linked to the clip. From there it can be edited and animated again. Clips saved before 2026-11-24 did not keep a full-size first frame.
 - **Last frame:** clips made since 2026-11-25 also keep their last frame (`<clip>.last.png`), which Branches continues from.
 - **Branches:** a node graph of long shots. Images are nodes and image-to-video clips connect them, left to right.
@@ -117,8 +133,8 @@ Each video package in `workflows/` declares its own canvases and frame-count rul
 - **Storage:** clips save as `.mp4` beside images in the dated library folder, with a poster-frame thumbnail and the JSON recipe sidecar. The recipe is not embedded in the MP4, so keep the sidecar with the file. Read PNG settings does not apply to videos; use **Reuse settings** from the gallery.
 - **Gallery views:** the toolbar's view menu shows the gallery as **Individual** items, **Batches** (everything one submission with Count above 1 made, as one stack) or **Take sets** (every clip between the same two images, as one stack, covered by the preferred take). Click a stack to open it: browse, play, delete one or several, and for take sets choose the preferred take. Search and Favorites show a stack when any of its items match. Items made before batches were recorded stay single. Jobs still on the way group the same way: one placeholder per batch or take set, or an "On the way" line on the group's card once part of it is done. The choice is remembered in the browser.
 - **Gallery:** video cards carry a play badge with the length. The viewer plays the clip with sound and offers Download MP4. Vary, Refine, Upscale, and second-model refinement are image-only.
-- **Verified:** Sulphur 4-second 768 × 512 clips render in roughly 3.5 to 4 minutes on SPARK including model loading. A 5-second 768 × 640 MiniMax H3 clip from a start image took 163 seconds. The other canvases and lengths are offered but have not each been rendered.
-- **SPARK setup:** both run in one ComfyUI 0.45.4. The Sulphur node needs specific package versions and a torchaudio workaround in the container. These are applied by `spark_services.py`; see `_knowledge/spark_integration.md`.
+- **Verified:** Sulphur 4-second 768 × 512 clips render in roughly 3.5 to 4 minutes on SPARK including model loading. A 5-second 768 × 640 MiniMax H3 clip from a start image took 163 seconds. Wan 2.2 (2026-12-07, run as graphs on SPARK, not yet from the Generate page): a 5-second clip from a start image took 126 seconds at 832 × 480 and 371 seconds at 1280 × 704; 3-second 832 × 448 clips with a start and an end image, and with an end image only, took 71 and 55 seconds with the models already loaded. MiniMax H3 · Reference (2026-12-11, three real jobs through PixAnvil's job engine into a throwaway library): two reference images, 124 frames at 832 × 448, 87 seconds; following a 16 fps Wan clip, 107 frames at 832 × 512, 84 seconds; the same with one reference image, 88 seconds. The other canvases and lengths are offered but have not each been rendered.
+- **SPARK setup:** all three run in one ComfyUI 0.45.4. Wan 2.2 needs `text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors` (fetched by `~/ai/scripts/wan22_download.sh`); the older `models_t5_umt5-xxl-enc-bf16.pth` does not load in the built-in text encoder loader. The Sulphur node needs specific package versions and a torchaudio workaround in the container. These are applied by `spark_services.py`; see `_knowledge/spark_integration.md`.
 
 ## Image tools
 

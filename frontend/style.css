@@ -5,7 +5,9 @@
 .source-card{display:flex;gap:16px;align-items:center;padding:14px;border:1px solid var(--line);border-radius:5px;background:var(--deep);margin:18px 0}.source-card img{width:88px;height:88px;object-fit:cover;border-radius:3px}.source-card p{font-size:12px;line-height:1.6;margin:6px 0;max-width:320px}.check-label{display:flex;gap:10px;align-items:center;margin:18px 0}.check-label input{width:auto;margin:0}#refinement-controls{border-left:2px solid var(--accent);padding-left:16px}label output{float:right;color:var(--accent);font-family:Consolas,monospace}.viewer-info dl{grid-template-columns:95px 1fr}
 
 .viewer-image video{max-width:100%;max-height:87vh}.card-image .play{position:absolute;left:10px;bottom:10px;background:#101210cc;padding:5px 10px;border-radius:30px;font:10px Consolas,monospace;color:var(--text)}
-.source-card img[hidden],.source-card button[hidden]{display:none}.source-card .upload-button{margin-right:14px}
+.source-card img[hidden],.source-card button[hidden],.source-card label[hidden]{display:none}.source-card .upload-button{margin-right:14px}
+.reference-card>div{flex:1}.reference-line{display:flex;gap:12px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}.reference-line img{width:56px;height:56px}.reference-line p{flex:1;margin:0}.reference-line .tag{font:11px Consolas,monospace;color:var(--accent);white-space:nowrap}
+#add-reference{margin-top:8px}#add-reference:disabled{color:var(--muted);cursor:default;opacity:.6}
 .generation-layout{grid-template-columns:minmax(380px,780px)}
 .live-layout{display:grid;grid-template-columns:minmax(320px,1.3fr) minmax(280px,1fr);gap:30px;align-items:start}
 .preview-frame video{width:100%;height:100%;object-fit:contain;background:#000}.preview-frame img{cursor:pointer}
@@ -162,3 +164,4 @@ fieldset.plain{border:0;padding:0;margin:0;min-width:0}
 .chain-column .pickable:hover{background:#252922}
 .group-ports{display:flex;flex-direction:column;gap:6px;margin-top:12px}
 .group-ports input{margin:0}
+.import-files{white-space:nowrap;padding:8px 12px!important;font-size:12px}#tree-picker .import-files{margin-left:auto}

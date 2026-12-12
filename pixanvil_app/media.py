@@ -5,6 +5,8 @@ import re
 from pathlib import Path
 from PIL import Image, PngImagePlugin
 
+from . import sequence
+
 Image.MAX_IMAGE_PIXELS = 40_000_000
 
 
@@ -14,6 +16,14 @@ def safe_path(root, relative):
     if not target.is_relative_to(root):
         raise ValueError('Path escapes library')
     return target
+
+
+def staged_inputs(recipe):
+    """(file name, SHA-256) of every saved source file a job reads: its source image or video, its end image
+    and its reference images."""
+    pairs = [(recipe.get('input_name'), recipe.get('source_sha256')), (recipe.get('end_input_name'), recipe.get('end_sha256'))]
+    pairs += [(item['name'], item['sha256']) for item in recipe.get('reference_inputs') or []]
+    return [(name, digest) for name, digest in pairs if name]
 
 
 def locations(job, index, suffix):
@@ -123,6 +133,51 @@ def import_image(store, library, data, name, asset_id=None, **extra):
             'width':width,'height':height,'original_name':Path(name or '').name[:200],'source_sha256':digest} | extra
     store.add_asset({'id':asset_id,'job_id':None,'root':str(root),'path':str(path.relative_to(root)),
                      'thumbnail':str(thumb.relative_to(root)),'recipe':recipe,'width':width,'height':height})
+    return store.asset(asset_id)
+
+
+def is_mp4(head):
+    """Whether a file starting with these bytes is an MP4 (an ISO media file that is not a QuickTime movie)."""
+    return head[4:8] == b'ftyp' and head[8:12] != b'qt  '
+
+
+def import_video(store, library, upload, name, digest):
+    """Add an MP4 already written to `upload` (inside the library) to the library as a clip of its own. The same file
+    imported twice is one asset; `upload` is moved into place or removed.
+
+    Its first and last frames are kept beside it with thumbnails, the same files a generated clip keeps, so Branches
+    can draw it between two frame nodes and build from either end."""
+    upload = Path(upload)
+    asset_id = 'import-'+digest[:20]
+    if existing := store.asset(asset_id):
+        upload.unlink(missing_ok=True)
+        return existing
+    root = Path(library).resolve()
+    folder = root/'Imports'; folder.mkdir(parents=True, exist_ok=True)
+    thumb = root/'.thumbnails'/(asset_id+'.jpg'); thumb.parent.mkdir(parents=True, exist_ok=True)
+    path = folder/(asset_id+'.mp4')
+    last_path, last_thumb = last_frame_files(path, thumb)
+    made = [path, path.with_suffix('.png'), thumb, last_path, last_thumb]
+    try:
+        info = sequence.probe(upload)
+        upload.replace(path)
+        sequence.first_frame(path, path.with_suffix('.png'))
+        sequence.last_frame(path, last_path)
+        with Image.open(path.with_suffix('.png')) as first:
+            first.load(); save_thumbnail(first, thumb)
+        with Image.open(last_path) as last:
+            last.load(); save_thumbnail(last, last_thumb)
+    except BaseException:
+        upload.unlink(missing_ok=True)
+        for file in made: file.unlink(missing_ok=True)
+        raise
+    title = Path(name or 'video').stem[:200] or 'video'
+    recipe = {'operation': 'import', 'workflow': 'import', 'media': 'video', 'prompt': title, 'resolved_prompt': title,
+              'negative': '', 'model': '', 'seed': '', 'steps': '', 'cfg': '',
+              'width': info.width, 'height': info.height, 'fps': info.fps, 'frames': round(info.seconds*info.fps),
+              'original_name': Path(name or '').name[:200], 'source_sha256': digest}
+    store.add_asset({'id': asset_id, 'job_id': None, 'root': str(root), 'path': str(path.relative_to(root)),
+                     'thumbnail': str(thumb.relative_to(root)), 'recipe': recipe, 'width': info.width, 'height': info.height})
     return store.asset(asset_id)
 
 

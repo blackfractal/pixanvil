@@ -34,8 +34,8 @@ def validate_graph(graph, info):
                     errors.append(f'Invalid connection: {node_id}.{name}')
             else:
                 options = choices(info,node['class_type'],name)
-                # Input images are staged after compilation, before remote submission.
-                staged = node['class_type']=='LoadImage' and name=='image' and isinstance(value,str) and value.startswith('pixanvil/')
+                # Input images and videos are staged after compilation, before remote submission.
+                staged = node['class_type'] in ('LoadImage','LoadVideo') and isinstance(value,str) and value.startswith('pixanvil/')
                 if options and value not in options and not staged:
                     errors.append(f'{node["class_type"]}: unavailable {name} = {value}')
     return sorted(set(errors))
@@ -54,8 +54,11 @@ def catalog(info):
         errors = validate_graph(graph,info)
         if not models:
             errors.insert(0,'No compatible installed model')
-        results.append({k:v for k,v in package.items() if k not in ('graph','bindings','model_contains','model_source')} |
-                       {'models':models,'available':not errors,'issues':errors})
+        entry = {k:v for k,v in package.items() if k not in ('graph','bindings','model_contains','model_source')}
+        if 'control_video' in package:
+            # The page needs only the kinds of guidance on offer, not their nodes.
+            entry['control_video'] = {'types':{key:kind['label'] for key,kind in package['control_video']['types'].items()}}
+        results.append(entry | {'models':models,'available':not errors,'issues':errors})
     return results
 
 
@@ -64,6 +67,27 @@ def fit_canvas(size, pixels):
     ratio = size[0]/size[1]
     def side(value): return min(1536,max(256,round(value/64)*64))
     return side((pixels*ratio)**.5), side((pixels/ratio)**.5)
+
+
+def control_clip(data, seconds):
+    """(width, height, frames, fps) of a clip that follows a source video `seconds` long.
+
+    A canvas or length given in the request wins. Otherwise the canvas takes the source's shape, and the
+    clip is as long as the source, shortened to a length the model accepts."""
+    package = packages().get(data['workflow']) or {}
+    control = package.get('control_video')
+    if not control:
+        raise ValueError('Choose a video workflow that can follow a video')
+    if data.get('width') and data.get('height'):
+        width, height = data['width'], data['height']
+    else:
+        width, height = fit_canvas(data['source_size'], control['pixels'])
+    rule, fps = package['frames'], package['defaults']['fps']
+    frames = data.get('frames')
+    if not frames:
+        steps = int((min(seconds*fps, rule['max'])-rule['offset'])//rule['step'])
+        frames = max(rule['min'], rule['offset']+steps*rule['step'])
+    return width, height, frames, fps
 
 
 def compile_recipe(values, info, advanced=True):
@@ -86,6 +110,21 @@ def compile_recipe(values, info, advanced=True):
     defaults = package.get('defaults',{})
     operation = data.get('operation','txt2img')
     start = package.get('start_image')
+    reference, control = package.get('reference_images'), package.get('control_video')
+    references = data.get('reference_inputs') or []
+    if package.get('image_required') and operation=='txt2img':
+        raise ValueError('This workflow animates an image; add a start image' if start
+                         else 'This workflow needs a reference image or a video to follow')
+    if operation=='ref2vid' and not reference:
+        raise ValueError('Choose a video workflow that takes reference images')
+    if operation=='vid2vid' and not control:
+        raise ValueError('Choose a video workflow that can follow a video')
+    if references and not reference:
+        raise ValueError('This workflow does not take reference images')
+    if reference and len(references)>reference['max']:
+        raise ValueError(f'This workflow takes up to {reference["max"]} reference images')
+    if operation=='ref2vid' and not references:
+        raise ValueError('Add a reference image')
     if operation=='img2vid':
         if not start:
             raise ValueError('Choose a video workflow that accepts a start image')
@@ -104,15 +143,15 @@ def compile_recipe(values, info, advanced=True):
     for field in ('frames','fps'):
         data[field] = (data.get(field) or defaults[field]) if video else None
     if video:
-        # Each video model accepts its own frame counts (LTX: 8n+1, MiniMax H3: 17n+5).
+        # Each video model accepts its own frame counts (LTX: 8n+1, MiniMax H3: 17n+5, Wan: 4n+1).
         rule = package['frames']
         if not rule['min']<=data['frames']<=rule['max'] or (data['frames']-rule['offset'])%rule['step']:
             raise ValueError(f'Frame count must be a multiple of {rule["step"]} plus {rule["offset"]}, '
                              f'from {rule["min"]} to {rule["max"]}')
     # The LTX2 encoder node fails on an empty negative prompt, so its package supplies one.
     data['negative'] = data.get('negative') or defaults.get('negative','')
-    if video and (operation not in ('txt2img','img2vid') or data.get('refinement')):
-        raise ValueError('Video workflows create clips from a prompt or a start image; other image tools and second-model refinement are unavailable')
+    if video and (operation not in ('txt2img','img2vid','ref2vid','vid2vid') or data.get('refinement')):
+        raise ValueError('Video workflows create clips from a prompt, images or a video; other image tools and second-model refinement are unavailable')
     data['media'] = package.get('media','image')
     resolved_prompt = data['prompt']
     for item in emphasis:
@@ -158,6 +197,22 @@ def compile_recipe(values, info, advanced=True):
             graph[key+'-size'] = {'class_type':'ImageScale','inputs':{'image':[key+'-image',0],'upscale_method':'lanczos',
                                   'width':data['width'],'height':data['height'],'crop':'center'}}
             graph[target['node']]['inputs'][target['input']] = [key+'-size',0]
+        data['source_fit'] = 'center-crop'
+    # The prompt calls reference images <Picture 1>, <Picture 2>, ... in this order.
+    for index, item in enumerate(references):
+        graph[f'reference-image-{index}'] = {'class_type':'LoadImage','inputs':{'image':'pixanvil/'+item['name']}}
+        graph[reference['node']]['inputs'][f'{reference["input"]}{index}'] = [f'reference-image-{index}',0]
+    if operation=='vid2vid':
+        # The source video, already cut to this clip's canvas, length and frame rate, becomes the guidance the model follows.
+        kind = control['types'].get(data.get('control'))
+        if not kind:
+            raise ValueError('Unknown kind of video guidance: '+str(data.get('control')))
+        graph.update(copy.deepcopy(control['graph']))
+        graph.update(copy.deepcopy(kind['graph']))
+        node, key = control['file']
+        graph[node]['inputs'][key] = 'pixanvil/'+data['input_name']
+        for node, key in control['model_inputs']:
+            graph[node]['inputs'][key] = list(control['model'])
         data['source_fit'] = 'center-crop'
     errors=validate_graph(graph,info)
     if errors: raise ValueError('; '.join(errors))

@@ -23,6 +23,7 @@ STAGES = {
     'SaveVideo': 'Saving video', 'ImageFromBatch': 'Saving poster frame',
     'MiniMaxH3ImageToVideo': 'Encoding prompt', 'LoraLoaderModelOnly': 'Loading model',
     'VAEDecodeAudio': 'Decoding audio',
+    'WanFirstLastFrameToVideo': 'Preparing frames', 'ModelSamplingSD3': 'Loading model',
 }
 
 

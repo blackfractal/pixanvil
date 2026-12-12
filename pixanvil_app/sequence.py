@@ -96,11 +96,33 @@ def render(pieces, output):
     return width, height, fps, probe(output).seconds
 
 
+def fit(video, output, width, height, fps, frames):
+    """Write the first `frames` frames of a video, resampled to `fps`, as a silent H.264 MP4 that fills
+    width x height: scaled to cover it and center-cropped. A shorter video gives fewer frames."""
+    output = Path(output)
+    part = output.with_name(output.stem + '.part.mp4')
+    ffmpeg('-y', '-i', video, '-vf',
+           f'fps={fps},scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1',
+           '-frames:v', int(frames), '-an', '-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-pix_fmt', 'yuv420p', part)
+    part.replace(output)
+
+
 def first_frame(video, image):
     """Save a video's first frame as a PNG."""
     image = Path(image)
     part = image.with_name(image.stem + '.part.png')
     ffmpeg('-y', '-i', video, '-frames:v', '1', part)
+    part.replace(image)
+
+
+def last_frame(video, image):
+    """Save a video's last frame as a PNG: every frame of the last seconds is written over the same file, so the last
+    one decoded is what stays."""
+    image = Path(image)
+    part = image.with_name(image.stem + '.part.png')
+    ffmpeg('-y', '-sseof', '-3', '-i', video, '-update', '1', '-fps_mode', 'passthrough', part)
+    if not part.is_file():
+        raise ValueError('Could not read the last frame')
     part.replace(image)
 
 

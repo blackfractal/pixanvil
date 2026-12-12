@@ -111,6 +111,50 @@ def test_a_video_cannot_be_the_start_image(setup):
     assert response.status_code==422 and 'still image' in response.json()['detail']
 
 
+WAN_MODEL='Wan2_2-I2V-A14B-HIGH_fp8_e4m3fn_scaled_KJ.safetensors'
+
+
+class WanFake(AnimateFake):
+    def info(self):
+        info=super().info()
+        info['UNETLoader']['input']['required']['unet_name'][0]+=[WAN_MODEL,'I2V/Wan2_2-I2V-A14B-LOW_fp8_e4m3fn_scaled_KJ.safetensors']
+        info['VAELoader']['input']['required']['vae_name'][0].append('Wan2.1_VAE.pth')
+        return info
+
+
+@pytest.fixture
+def wan_setup(tmp_path):
+    Fake.submitted=[]; Fake.download_fail=False; Fake.submission_lost=False; AnimateFake.uploads=[]
+    app=make_app(tmp_path,worker=False,client_factory=WanFake)
+    with TestClient(app) as client:
+        source=client.post('/api/assets/import',headers=HEADERS,files={'file':('wizard boy.jpg',picture())}).json()
+        yield app,client,source
+
+
+def test_wan_animates_an_image_at_its_own_frame_rate(wan_setup):
+    app,client,source=wan_setup
+    response=animate(client,source,workflow='wan22-video')
+    assert response.status_code==201,response.text
+    job=response.json()['jobs'][0]; recipe,graph=job['recipe'],job['graph']
+    assert (recipe['model'],recipe['frames'],recipe['fps'],recipe['steps'],recipe['cfg'])==(WAN_MODEL,81,16,4,1)
+    assert graph['unet-high']['inputs']['unet_name']==WAN_MODEL and graph['video']['inputs']['fps']==16
+    assert graph['cond']['inputs']['start_image']==['start-size',0] and 'end_image' not in graph['cond']['inputs']
+    assert graph['positive']['inputs']['text']=='he casts a spell' and graph['cond']['inputs']['length']==81
+    # Both passes share the step count; only the first adds noise, from the recipe's seed.
+    assert graph['sampler-high']['inputs']['noise_seed']==int(recipe['seed'])
+    assert graph['sampler-high']['inputs']['steps']==graph['sampler']['inputs']['steps']==graph['sampler']['inputs']['end_at_step']==4
+    # 124 frames is valid for H3 (17n+5) and outside Wan's range (4n+1, up to 81).
+    assert animate(client,source,workflow='wan22-video',frames=124).status_code==422
+
+
+def test_wan_needs_an_image(wan_setup):
+    app,client,source=wan_setup
+    response=client.post('/api/jobs',headers=HEADERS,json={'prompt':'a wizard','workflow':'wan22-video'})
+    assert response.status_code==422 and 'start image' in response.json()['detail']
+    assert next(w for w in client.get('/api/workflows').json()['items'] if w['id']=='wan22-video')['image_required']
+    assert not app.state.store.jobs()
+
+
 EDIT_MODEL='qwen_image_edit_2511_fp8mixed.safetensors'
 
 

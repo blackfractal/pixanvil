@@ -534,8 +534,9 @@ class Store:
     def input_in_use(self, name):
         """True when any remaining job still needs this saved source snapshot."""
         with self.connect() as db:
-            return db.execute("SELECT 1 FROM jobs WHERE json_extract(recipe,'$.input_name')=? OR json_extract(recipe,'$.end_input_name')=? LIMIT 1",
-                              (name, name)).fetchone() is not None
+            return db.execute("SELECT 1 FROM jobs WHERE json_extract(recipe,'$.input_name')=? OR json_extract(recipe,'$.end_input_name')=? "
+                              "OR EXISTS (SELECT 1 FROM json_each(recipe,'$.reference_inputs') WHERE json_extract(value,'$.name')=?) LIMIT 1",
+                              (name, name, name)).fetchone() is not None
 
     def mark_asset(self, asset_id, favorite, rating):
         with self.connect() as db:

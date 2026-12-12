@@ -28,8 +28,8 @@ from .store import Store
 from . import history
 from .comfy import Comfy
 from .engine import Engine
-from .workflows import catalog, compile_recipe
-from .media import import_image, inspect_image, last_frame_files, safe_path, save_thumbnail
+from .workflows import catalog, compile_recipe, control_clip
+from .media import import_image, import_video, inspect_image, is_mp4, last_frame_files, safe_path, save_thumbnail, staged_inputs
 from . import branches, sequence
 from .locking import InstanceLock
 from .image_tools import capabilities, compile_upscale, seed as resolve_seed
@@ -67,9 +67,14 @@ class Generation(BaseModel):
     cfg: float | None = Field(default=None,ge=0,le=20)
     count: int = Field(default=1,ge=1,le=8)
     emphasis: list[Emphasis] = Field(default_factory=list,max_length=12)
-    operation: Literal['txt2img','variation','refine','upscale','img2vid','edit'] = 'txt2img'
+    # ref2vid: a clip built from reference images. vid2vid: a clip that follows a source video, with or without them.
+    operation: Literal['txt2img','variation','refine','upscale','img2vid','edit','ref2vid','vid2vid'] = 'txt2img'
     source_asset_id: str | None = Field(default=None,max_length=100)
     end_asset_id: str | None = Field(default=None,max_length=100)
+    # In prompt order: the first is <Picture 1>.
+    reference_asset_ids: list[str] = Field(default_factory=list,max_length=9)
+    # What a vid2vid clip takes from its source video. Depth and pose are planned.
+    control: Literal['canny'] = 'canny'
     variation_seed: str = '-1'
     variation_strength: float = Field(default=.15,ge=0,le=1)
     denoise: float = Field(default=.25,gt=0,le=1)
@@ -407,7 +412,12 @@ def make_app(state=None, worker=True, client_factory=Comfy):
             source=None
             end=None
             snapshots={}
-            def stage(asset,name_key,hash_key):
+            def snapshot(payload,suffix):
+                """Keep a copy of a source file for the job to read. Returns (file name, SHA-256)."""
+                digest=hashlib.sha256(payload).hexdigest()
+                snapshots[digest+suffix]=payload
+                return digest+suffix,digest
+            def still(asset):
                 if asset['recipe'].get('media')=='video': raise ValueError('The source must be a still image, not a video')
                 path=safe_path(asset['root'],asset['path'])
                 if path.stat().st_size>80*1024*1024: raise ValueError('Source exceeds 80 MB')
@@ -416,14 +426,43 @@ def make_app(state=None, worker=True, client_factory=Comfy):
                     if image.format!='PNG' or image.size!=(asset['width'],asset['height']):
                         raise ValueError('Source file no longer matches the saved image')
                     image.verify()
-                digest=hashlib.sha256(payload).hexdigest()
-                data.update({name_key:digest+'.png',hash_key:digest})
-                snapshots[digest+'.png']=payload
+                return snapshot(payload,'.png')
+            def stage(asset,name_key,hash_key):
+                name,digest=still(asset)
+                data.update({name_key:name,hash_key:digest})
+            def stage_video(asset):
+                """Stage the part of a source video the clip follows: cut to the clip's canvas, length and frame rate here,
+                so SPARK is sent only the frames it will use, at the speed the model plays them."""
+                path=safe_path(asset['root'],asset['path'])
+                data['source_size']=[asset['width'],asset['height']]
+                width,height,frames,fps=control_clip(data,sequence.probe(path).seconds)
+                data.update(width=width,height=height,frames=frames)
+                with tempfile.TemporaryDirectory() as folder:
+                    fitted=Path(folder)/'control.mp4'
+                    sequence.fit(path,fitted,width,height,fps,frames)
+                    if fitted.stat().st_size>80*1024*1024: raise ValueError('Source exceeds 80 MB')
+                    name,digest=snapshot(fitted.read_bytes(),'.mp4')
+                data.update(input_name=name,source_sha256=digest)
+            operation=data['operation']
+            references=[]
+            if data['reference_asset_ids']:
+                if operation not in ('ref2vid','vid2vid'): raise ValueError('Reference images need a video workflow that takes them')
+                references=[store.asset(asset_id) for asset_id in data['reference_asset_ids']]
+                if not all(references): raise ValueError('Choose reference images from the gallery')
             if data['end_asset_id']:
                 if data['operation']!='img2vid': raise ValueError('An end image needs a video workflow')
                 end=store.asset(data['end_asset_id'])
                 if not end: raise ValueError('Choose an end image from the gallery')
-            if data['operation']!='txt2img':
+            if operation=='ref2vid':
+                if data['source_asset_id']: raise ValueError('A clip made from reference images takes no source image')
+                if not references: raise ValueError('Choose a reference image from the gallery')
+                data['parent_asset_id']=references[0]['id']
+            elif operation=='vid2vid':
+                source=store.asset(data['source_asset_id']) if data['source_asset_id'] else None
+                if not source or source['recipe'].get('media')!='video': raise ValueError('Choose a video to follow from the gallery')
+                data['parent_asset_id']=source['id']
+                stage_video(source)
+            elif data['operation']!='txt2img':
                 source=store.asset(data['source_asset_id']) if data['source_asset_id'] else None
                 if not source and not end: raise ValueError('Choose a source image from the gallery')
                 data['parent_asset_id']=(source or end)['id']
@@ -441,6 +480,11 @@ def make_app(state=None, worker=True, client_factory=Comfy):
                     if end: stage(end,'end_input_name','end_sha256')
             elif data['source_asset_id']:
                 raise ValueError('Source image requires an image operation')
+            if references:
+                data['reference_inputs']=[]
+                for asset in references:
+                    name,digest=still(asset)
+                    data['reference_inputs'].append({'name':name,'sha256':digest})
             if data['operation']=='upscale':
                 if data['refinement']: raise ValueError('Upscale first, then refine the saved result')
                 if count!=1: raise ValueError('Upscaling produces one image at a time')
@@ -474,9 +518,8 @@ def make_app(state=None, worker=True, client_factory=Comfy):
     def release_inputs(recipe):
         """Delete the source snapshots a recipe used once no remaining job needs them. Returns the ones that could not be removed."""
         leftover=[]
-        for key in ('input_name','end_input_name'):
-            name=recipe.get(key)
-            if name and not store.input_in_use(name):
+        for name,_ in staged_inputs(recipe):
+            if not store.input_in_use(name):
                 try: safe_path(config.state/'inputs',name).unlink(missing_ok=True)
                 except OSError as exc: leftover.append(str(exc.filename))
         return leftover
@@ -779,11 +822,34 @@ def make_app(state=None, worker=True, client_factory=Comfy):
     def thumbnail(asset_id:str): return asset_file(asset_id,True)
 
     @app.post('/api/assets/import',status_code=201)
-    async def import_asset(file:UploadFile):
+    async def import_asset(file:UploadFile,branch:bool=False):
+        """Import an image. With `branch`, it is also added to Branches as a tree of its own (Import files)."""
         data=await file.read(40*1024*1024+1)
         if len(data)>40*1024*1024: raise HTTPException(413,'Image exceeds 40 MB')
-        try: return import_image(store,config.data['library'],data,file.filename)
+        try: asset=import_image(store,config.data['library'],data,file.filename)
         except Exception as exc: raise HTTPException(422,'Cannot import this file as an image: '+str(exc))
+        if branch: store.add_branch_image(asset['id'])
+        return asset
+
+    VIDEO_LIMIT=2*1024**3
+    @app.post('/api/assets/import-video',status_code=201)
+    async def import_video_asset(file:UploadFile):
+        """Import an MP4 as a clip of its own. Branches draws it between its first and last frames, in a tree of its own."""
+        folder=Path(config.data['library']).resolve()/'Imports'; folder.mkdir(parents=True,exist_ok=True)
+        handle,temp=tempfile.mkstemp(suffix='.part.mp4',dir=folder); os.close(handle)
+        temp=Path(temp); digest=hashlib.sha256(); size=0
+        try:
+            with temp.open('wb') as out:
+                while chunk:=await file.read(1024*1024):
+                    if not size and not is_mp4(chunk): raise HTTPException(422,'Only MP4 videos can be imported')
+                    size+=len(chunk)
+                    if size>VIDEO_LIMIT: raise HTTPException(413,'Video exceeds 2 GB')
+                    digest.update(chunk); out.write(chunk)
+            if not size: raise HTTPException(422,'The file is empty')
+            try: return await asyncio.to_thread(import_video,store,config.data['library'],temp,file.filename,digest.hexdigest())
+            except (RuntimeError,ValueError,OSError,subprocess.TimeoutExpired) as exc: raise HTTPException(422,'Cannot import this video: '+str(exc))
+        finally:
+            temp.unlink(missing_ok=True)
 
     def video_asset(asset_id):
         asset=store.asset(asset_id)

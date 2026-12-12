@@ -2,7 +2,7 @@ import json
 import threading
 import time
 from .comfy import Comfy
-from .media import collect, collect_video, safe_path
+from .media import collect, collect_video, safe_path, staged_inputs
 import hashlib
 
 
@@ -71,16 +71,13 @@ class Engine:
             if job['state']=='queued':
                 # Check connectivity before marking a submission ambiguous.
                 client.health()
-                # A job can carry a source image and, for video, an end image.
-                for name_key,hash_key in (('input_name','source_sha256'),('end_input_name','end_sha256')):
-                    name=job['recipe'].get(name_key)
-                    if not name: continue
+                for name,digest in staged_inputs(job['recipe']):
                     path=safe_path(self.config.state/'inputs',name)
                     if not path.is_file():
                         self.store.update_job(job['id'],state='failed',error='Saved source input is missing; restore it or submit from the gallery again')
                         return
                     payload=path.read_bytes()
-                    if hashlib.sha256(payload).hexdigest()!=job['recipe'][hash_key]:
+                    if hashlib.sha256(payload).hexdigest()!=digest:
                         self.store.update_job(job['id'],state='failed',error='Saved source input changed; render was not submitted')
                         return
                     client.upload(name,payload)

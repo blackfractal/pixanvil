@@ -53,7 +53,9 @@ class Comfy:
             return response.content
 
     def upload(self, name, data):
-        result = self.request('POST','/upload/image', files={'image':(name,data,'image/png')},
+        # ComfyUI's one upload route takes any input file; a video to follow goes through it too.
+        kind = 'video/mp4' if name.endswith('.mp4') else 'image/png'
+        result = self.request('POST','/upload/image', files={'image':(name,data,kind)},
                               data={'subfolder':'pixanvil','type':'input','overwrite':'false'},timeout=90)
         if result.get('name')!=name or result.get('subfolder')!='pixanvil' or result.get('type')!='input':
             raise ValueError('ComfyUI returned an unexpected input path; render was not submitted')

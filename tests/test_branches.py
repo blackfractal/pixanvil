@@ -779,3 +779,61 @@ def test_export_selected_names_a_piece_apart_from_a_true_take_between_the_same_i
     files={c['id']:c['file'] for c in graph['clips']}
     assert files[new['id']]!=files[piece] and files[piece].endswith('-piece-take1-f0-20.mp4')
     assert next(c for c in graph['clips'] if c['id']==piece)['piece']=={'take_clip':take['id'],'start_frame':0,'end_frame':21}
+
+
+def test_imported_video_is_a_clip_between_two_unsaved_frames(setup,tmp_path):
+    app,client=setup
+    source=tmp_path/'beach walk.mp4'
+    real_video(source,sound=False)
+    response=client.post('/api/assets/import-video',headers=HEADERS,files={'file':('beach walk.mp4',source.read_bytes(),'video/mp4')})
+    assert response.status_code==201,response.text
+    video=response.json()
+    recipe=video['recipe']
+    assert (recipe['operation'],recipe['media'],recipe['prompt'],recipe['fps'],recipe['frames'])==('import','video','beach walk',24.0,24)
+    path=Path(video['root'])/video['path']
+    assert path.suffix=='.mp4' and path.with_suffix('.png').is_file() and path.with_suffix('.last.png').is_file()
+    # The same file twice is one asset.
+    again=client.post('/api/assets/import-video',headers=HEADERS,files={'file':('copy.mp4',source.read_bytes(),'video/mp4')}).json()
+    assert again['id']==video['id']
+    # A tree of its own: the clip runs between its first and last frames, neither saved as an image yet.
+    found=tree(client,video['id'])
+    assert [(c['source'],c['target'],c['pending']) for c in found['clips']]==[(video['id']+':first',video['id']+':last',False)]
+    assert {n['kind'] for n in found['nodes']}=={'virtual'} and all(n['available'] for n in found['nodes'])
+    assert client.get(f'/api/branches/frames/{video["id"]}/last').status_code==200
+    # Building from an end saves it as an image, as for any clip.
+    assert client.post(f'/api/branches/nodes/{video["id"]}:last/real',headers=HEADERS).status_code==201
+
+
+def test_import_video_refuses_what_is_not_an_mp4(setup):
+    app,client=setup
+    text=client.post('/api/assets/import-video',headers=HEADERS,files={'file':('notes.mp4',b'not a video at all','video/mp4')})
+    assert text.status_code==422
+    movie=client.post('/api/assets/import-video',headers=HEADERS,files={'file':('clip.mov',b'\0\0\0\x14ftypqt  '+b'\0'*64,'video/quicktime')})
+    assert movie.status_code==422 and 'MP4' in movie.json()['detail']
+    broken=client.post('/api/assets/import-video',headers=HEADERS,files={'file':('broken.mp4',b'\0\0\0\x18ftypisom'+b'\0'*64,'video/mp4')})
+    assert broken.status_code==422
+    library=Path(app.state.config.data['library'])/'Imports'
+    assert not library.exists() or list(library.iterdir())==[]
+
+
+def test_imported_image_can_start_its_own_tree(setup):
+    app,client=setup
+    plain=add_image(client,(10,10,10),'plain')
+    response=client.post('/api/assets/import?branch=true',headers=HEADERS,files={'file':('tree.png',image((90,30,30)))})
+    assert response.status_code==201,response.text
+    ids={t['id'] for t in client.get('/api/branches').json()['items']}
+    assert response.json()['id'] in ids and plain['id'] not in ids
+
+
+def test_tree_summary_counts_queued_clips_apart(setup):
+    app,client=setup
+    start=add_image(client,(20,60,120))
+    clip(app,client,start)
+    for _ in range(2):
+        response=client.post('/api/jobs',headers=HEADERS,json={'prompt':'more','workflow':'minimax-h3-video','operation':'img2vid','source_asset_id':start['id']})
+        assert response.status_code==201,response.text
+    listed=next(t for t in client.get('/api/branches').json()['items'] if t['id']==start['id'])
+    assert (listed['pending'],listed['queued'])==(2,2)
+    app.state.engine.tick()
+    listed=next(t for t in client.get('/api/branches').json()['items'] if t['id']==start['id'])
+    assert listed['pending']==2 and listed['queued']==1

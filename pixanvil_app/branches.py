@@ -131,10 +131,13 @@ def build(assets, active_jobs, added, has_last_frame):
         # A joined chain is a finished product made from clips, not a step in a tree.
         if recipe.get('media') != 'video' or recipe.get('operation') == 'sequence':
             continue
-        source_id, end_id = recipe.get('source_asset_id'), recipe.get('end_asset_id')
+        # Only an image-to-video clip starts or ends on the images its recipe names. A clip that follows a video
+        # records that video as its source, and joins Branches the way a text-to-video clip does.
+        source_id, end_id = (recipe.get('source_asset_id'), recipe.get('end_asset_id')) if recipe.get('operation') == 'img2vid' else (None, None)
         first, last = frames.get((clip['id'], 'first')), frames.get((clip['id'], 'last'))
-        # A text-to-video clip joins Branches once one of its frames has been saved as an image.
-        if not (source_id or end_id or first or last):
+        # A text-to-video clip joins Branches once one of its frames has been saved as an image; an imported video
+        # joins straight away, between its two frames (unsaved until something is built from them).
+        if not (source_id or end_id or first or last or recipe.get('operation') == 'import'):
             continue
         # The image a recipe records wins over a saved frame; a deleted one becomes a placeholder.
         if source_id:
@@ -219,13 +222,21 @@ def trees(nodes, clips):
         links.setdefault(find(clip['source']), []).append(clip)
     result = []
     for key, node_ids in members.items():
-        # The root is the earliest real image; a tree whose images were all deleted falls back to a placeholder.
+        # The root is the earliest real image; a tree whose images were all deleted falls back to a placeholder, and an
+        # imported video with neither frame saved yet to its first frame.
         candidates = ([nodes[n] for n in node_ids if nodes[n]['kind'] == 'image']
-                      or [nodes[n] for n in node_ids if nodes[n]['kind'] == 'missing'])
+                      or [nodes[n] for n in node_ids if nodes[n]['kind'] == 'missing']
+                      or [nodes[n] for n in node_ids if nodes[n]['kind'] == 'virtual'])
         if not candidates:
             continue
         root = min(candidates, key=lambda n: n['created'])
-        result.append({'id': root['id'], 'root': root, 'nodes': node_ids, 'clips': links.get(key, [])})
+        tree_clips = links.get(key, [])
+        # A frame node's id changes when the frame is saved as an image, so such a tree is known by its clip, which
+        # keeps finding the tree (find_tree) after that.
+        # (A piece's id changes with new cuts, so the whole take's is used.)
+        tree_id = (next(c['id'] for c in tree_clips if not c['pending'] and not c.get('piece'))
+                   if root['kind'] == 'virtual' else root['id'])
+        result.append({'id': tree_id, 'root': root, 'nodes': node_ids, 'clips': tree_clips})
     return result
 
 
@@ -298,6 +309,7 @@ def summary(tree, nodes, names):
     return {'id': tree['id'], 'name': names.get(name_key(tree, nodes, names)) or tree['root']['prompt'][:80] or 'Untitled tree',
             'thumbnail': tree['root']['thumbnail'], 'nodes': sum(1 for n in tree['nodes'] if nodes[n]['kind'] != 'pending'),
             'clips': len(finished), 'pending': sum(1 for c in tree['clips'] if c['pending']),
+            'queued': sum(1 for c in tree['clips'] if c['pending'] and c['state'] == 'queued'),
             'unseen': sum(1 for c in finished if not c['seen']),
             'connections': len({connection(c) for c in tree['clips'] if not c['pending']}),
             'seconds': round(sum(c['seconds'] or 0 for c in finished), 1),

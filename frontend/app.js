@@ -4,6 +4,8 @@ const $=s=>document.querySelector(s);
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;};
 let workflows=[],presets=[],assets=[],selected=null,metadata=null,favorites=false,offset=0,total=0,lastSignature='',busy=false;
 let sourceAsset=null,endAsset=null,toolCapabilities={};
+// A video workflow's reference images, in prompt order: the first is <Picture 1>. A null is a line still waiting for its image.
+let referenceAssets=[];
 let activeJobs=[],latestId='',latestAsset=null;
 // The take playing alone in the Branches panel, whose frames the arrow keys step through while it is showing.
 let frameClip=null;
@@ -57,7 +59,13 @@ const clipSeconds=r=>Math.round(r.frames/r.fps*10)/10;
 // never changes unless the user changes it. The API operation is derived from the mode and the attached images.
 const mode=()=>$('#operation').value;
 function videoMode(){return mode()==='video';}
-function apiOperation(){const m=mode();return m==='image'?'txt2img':m==='video'?(sourceAsset||endAsset?'img2vid':'txt2img'):m;}
+const chosenWorkflow=()=>workflows.find(w=>w.id===$('#workflow').value);
+// A reference workflow follows a video when one is attached (vid2vid), and otherwise builds the clip from its reference images (ref2vid).
+function apiOperation(){
+  const m=mode();if(m==='image')return 'txt2img';if(m!=='video')return m;
+  if(chosenWorkflow()?.reference_images)return sourceAsset?'vid2vid':referenceAssets.some(Boolean)?'ref2vid':'txt2img';
+  return sourceAsset||endAsset?'img2vid':'txt2img';
+}
 function modeOf(r){const op=r.operation||'txt2img';if(op==='img2vid'||workflows.find(w=>w.id===r.workflow)?.media==='video')return 'video';return ['txt2img','import','frame'].includes(op)?'image':op;}
 function fits(w,m){return m==='video'?w.media==='video':m==='edit'?!!w.source_image:w.media!=='video'&&!w.source_image&&!(m==='refine'&&w.id==='flux-schnell');}
 function setMode(m,workflow){
@@ -65,7 +73,7 @@ function setMode(m,workflow){
   const list=workflows.filter(w=>fits(w,m)),current=workflow||$('#workflow').value;
   $('#workflow').replaceChildren(...list.map(w=>{const o=el('option','',w.name+(w.available?'':' — unavailable'));o.value=w.id;return o;}));
   const chosen=list.find(w=>w.id===current)||list.find(w=>w.available)||list[0];if(chosen)$('#workflow').value=chosen.id;
-  if(m==='image')sourceAsset=null;if(m!=='video')endAsset=null;
+  if(m==='image')sourceAsset=null;if(m!=='video'){endAsset=null;referenceAssets=[];}
 }
 function fitRefineCanvas(asset){const scale=Math.min(1,1536/Math.max(asset.width,asset.height));setDimensions(Math.max(256,Math.round(asset.width*scale/64)*64),Math.max(256,Math.round(asset.height*scale/64)*64));}
 // Video workflow packages list their own canvases and clip lengths; image workflows share one canvas list.
@@ -79,8 +87,9 @@ function data(){
   const operation=apiOperation(),upscale=operation==='upscale',video=videoMode();
   const [width,height]=upscale?[1024,1024]:$('#dimensions').value==='auto'?[null,null]:$('#dimensions').value.split('x').map(Number);
   return {prompt:upscale?$('#prompt').value||'Upscale source image':$('#prompt').value,negative:upscale?'':$('#negative').value,workflow:$('#workflow').value||'flux-dev',model:$('#model').value,quality:profiles[Number($('#quality').value)],seed:$('#seed').value,width,height,count:upscale?1:Number($('#count').value),steps:upscale?null:$('#steps').value?Number($('#steps').value):null,cfg:upscale?null:$('#cfg').value?Number($('#cfg').value):null,emphasis:!upscale&&$('#emphasis-text').value?[{text:$('#emphasis-text').value,weight:Number($('#emphasis-weight').value)}]:[],
-    frames:video?Number($('#duration').value):null,fps:video?24:null,
-    operation,source_asset_id:operation==='txt2img'?null:sourceAsset?.id||null,end_asset_id:operation==='img2vid'?endAsset?.id||null:null,
+    frames:video?Number($('#duration').value):null,fps:null,
+    operation,source_asset_id:['txt2img','ref2vid'].includes(operation)?null:sourceAsset?.id||null,end_asset_id:operation==='img2vid'?endAsset?.id||null:null,
+    reference_asset_ids:['ref2vid','vid2vid'].includes(operation)?referenceAssets.filter(Boolean).map(a=>a.id):[],
     variation_seed:$('#variation-seed').value,variation_strength:Number($('#variation-strength').value),denoise:Number($('#denoise').value),scale:Number($('#upscale-factor').value),upscale_model:$('#upscale-model').value,
     refinement:!upscale&&!video&&$('#refinement-enabled').checked?{workflow:$('#refinement-workflow').value,model:$('#refinement-model').value,steps:Number($('#refinement-steps').value),denoise:Number($('#refinement-denoise').value)}:null};
 }
@@ -122,9 +131,9 @@ function showLength(){
 }
 $('#duration').oninput=showLength;
 $('#duration-default').onclick=()=>{$('#duration').value=$('#duration').dataset.default;showLength();};
-function loadRecipe(r){let wf=r.workflow&&workflows.some(w=>w.id===r.workflow)?r.workflow:null;if(!wf&&r.model&&r.operation!=='upscale'){const match=workflows.find(w=>w.models.includes(r.model));if(match)wf=match.id;else notice('The imported model is unavailable. Select a compatible installed model before generating.');}const source=sourceAsset,end=endAsset;setMode(modeOf({...r,workflow:wf}),wf);sourceAsset=r.operation&&r.operation!=='txt2img'?source:null;endAsset=r.operation==='img2vid'?end:null;setModelOptions($('#workflow').value,r.model);$('#prompt').value=r.prompt||'';const w=workflows.find(w=>w.id===$('#workflow').value);$('#negative').value=w?.negative?(r.negative||''):'';$('#seed').value=r.seed??'-1';if(r.width&&r.height&&r.operation!=='edit')setDimensions(r.width,r.height);if(r.frames){$('#duration').value=r.frames;showLength();}$('#quality').value=Math.max(0,profiles.indexOf(r.quality||'quality'));$('#steps').value=r.operation==='upscale'?'':r.steps??'';$('#cfg').value=r.operation==='upscale'?'':r.cfg??'';$('#count').value=r.count||1;$('#emphasis-text').value=w?.emphasis?(r.emphasis?.[0]?.text||''):'';$('#emphasis-weight').value=r.emphasis?.[0]?.weight??1;
+function loadRecipe(r){let wf=r.workflow&&workflows.some(w=>w.id===r.workflow)?r.workflow:null;if(!wf&&r.model&&r.operation!=='upscale'){const match=workflows.find(w=>w.models.includes(r.model));if(match)wf=match.id;else notice('The imported model is unavailable. Select a compatible installed model before generating.');}const source=sourceAsset,end=endAsset,references=referenceAssets;setMode(modeOf({...r,workflow:wf}),wf);sourceAsset=r.operation&&!['txt2img','ref2vid'].includes(r.operation)?source:null;endAsset=r.operation==='img2vid'?end:null;referenceAssets=['ref2vid','vid2vid'].includes(r.operation)?references:[];setModelOptions($('#workflow').value,r.model);$('#prompt').value=r.prompt||'';const w=workflows.find(w=>w.id===$('#workflow').value);$('#negative').value=w?.negative?(r.negative||''):'';$('#seed').value=r.seed??'-1';if(r.width&&r.height&&r.operation!=='edit')setDimensions(r.width,r.height);if(r.frames){$('#duration').value=r.frames;showLength();}$('#quality').value=Math.max(0,profiles.indexOf(r.quality||'quality'));$('#steps').value=r.operation==='upscale'?'':r.steps??'';$('#cfg').value=r.operation==='upscale'?'':r.cfg??'';$('#count').value=r.count||1;$('#emphasis-text').value=w?.emphasis?(r.emphasis?.[0]?.text||''):'';$('#emphasis-weight').value=r.emphasis?.[0]?.weight??1;
   $('#variation-seed').value=r.variation_seed??'-1';$('#variation-strength').value=r.variation_strength??.15;$('#denoise').value=r.denoise??.25;$('#upscale-factor').value=r.scale||2;if(r.upscale_model)$('#upscale-model').value=r.upscale_model;
-  $('#refinement-enabled').checked=!!r.refinement;$('#refinement-workflow').value=r.refinement?.workflow||'sdxl';refinementModels(r.refinement?.model);$('#refinement-steps').value=r.refinement?.steps||20;$('#refinement-denoise').value=r.refinement?.denoise??.25;updateOperation();if(r.operation==='img2vid'&&r.width&&r.height)setDimensions(r.width,r.height);updateLabels();saveDraft();
+  $('#refinement-enabled').checked=!!r.refinement;$('#refinement-workflow').value=r.refinement?.workflow||'sdxl';refinementModels(r.refinement?.model);$('#refinement-steps').value=r.refinement?.steps||20;$('#refinement-denoise').value=r.refinement?.denoise??.25;updateOperation();if(['img2vid','vid2vid'].includes(r.operation)&&r.width&&r.height)setDimensions(r.width,r.height);updateLabels();saveDraft();
 }
 function setDimensions(width,height){const dims=`${width}x${height}`;if(![...$('#dimensions').options].some(o=>o.value===dims)){const o=el('option','',`${width} × ${height}`);o.value=dims;$('#dimensions').append(o);}$('#dimensions').value=dims;}
 function refinementModels(model){const w=workflows.find(w=>w.id===$('#refinement-workflow').value);$('#refinement-model').replaceChildren(...(w?.models||[]).map(m=>{const o=el('option','',m);o.value=m;return o;}));if(model&&w?.models.includes(model))$('#refinement-model').value=model;}
@@ -133,19 +142,66 @@ function showSlot(name,asset,show,title,empty){
   if(asset)$(`#${name}-preview`).src=`/api/assets/${asset.id}/thumbnail`;
   $(`#${name}-description`).textContent=asset?`${asset.width} × ${asset.height} · ${asset.recipe.prompt.slice(0,110)}`:empty;
 }
+// Reference images are a list, one line each, numbered as the prompt names them. "Add another" opens one empty line at
+// the end that waits for a file or a gallery image; the list stops growing at the workflow's limit.
+function setReference(asset){
+  const max=chosenWorkflow()?.reference_images?.max||0,empty=referenceAssets.indexOf(null);
+  if(empty>=0)referenceAssets[empty]=asset;
+  else if(referenceAssets.length<max)referenceAssets.push(asset);
+  else notice(`This workflow takes up to ${max} reference images. Remove one to add another.`);
+}
+function showReferences(w){
+  const max=w?.reference_images?.max||0;
+  $('#reference-card').hidden=!max;if(!max)return;
+  if(!referenceAssets.length)referenceAssets=[null];
+  $('#reference-title').textContent=sourceAsset?'REFERENCE IMAGES · OPTIONAL':'REFERENCE IMAGES';
+  $('#reference-description').textContent='The clip shows what is in these images (a character, an object, a place) without starting on them. Name each one in the prompt by its tag.';
+  const button=(text,action)=>{const b=el('button','text-button',text);b.type='button';b.onclick=action;return b;};
+  $('#reference-list').replaceChildren(...referenceAssets.map((asset,index)=>{
+    const line=el('div','reference-line'),text=el('p');
+    if(asset){const img=el('img');img.src=`/api/assets/${asset.id}/thumbnail`;img.alt=`Reference image ${index+1}`;line.append(img);text.textContent=`${asset.width} × ${asset.height} · ${asset.recipe.prompt.slice(0,80)}`;}
+    else text.textContent='Waiting for an image: choose a file or a gallery image, or drop a file here.';
+    line.append(el('span','tag',`<Picture ${index+1}>`),text);
+    if(!asset)line.append(button('Choose a file',()=>$('#reference-file').click()),button('Choose from gallery',run(()=>openPicker('reference'))));
+    // The list always keeps one line, so its only empty line has nothing to remove.
+    if(asset||referenceAssets.length>1)line.append(button('Remove',()=>{referenceAssets.splice(index,1);updateOperation();saveDraft();}));
+    return line;
+  }));
+  const full=referenceAssets.length>=max,waiting=referenceAssets.includes(null);
+  $('#add-reference').disabled=full||waiting;
+  $('#add-reference').title=full?`This workflow takes up to ${max} reference images`:waiting?'Fill the empty line first':'Add a line for another reference image';
+}
+$('#add-reference').onclick=()=>{referenceAssets.push(null);updateOperation();};
+// A clip that follows a video starts out as long as that video, or the closest shorter length the model accepts.
+function fitLength(asset){
+  const w=chosenWorkflow(),lengths=videoLengths(w);
+  if(!lengths.length||!asset.recipe.frames||!asset.recipe.fps)return;
+  const frames=asset.recipe.frames/asset.recipe.fps*w.defaults.fps;
+  $('#duration').value=lengths.filter(f=>f<=frames).at(-1)??lengths[0];showLength();
+}
 function updateOperation(){
   const m=mode(),w=workflows.find(w=>w.id===$('#workflow').value),video=videoMode();
   // A video workflow that takes no start or end image drops any that were attached.
-  if(video&&w){if(!w.start_image)sourceAsset=null;if(!w.end_image)endAsset=null;}
+  if(video&&w){
+    if(!w.start_image&&!w.control_video)sourceAsset=null;
+    // A start image is a still and a video to follow is a clip: one that does not suit the workflow is dropped too.
+    if(sourceAsset&&isVideo(sourceAsset)!==!!w.control_video)sourceAsset=null;
+    if(!w.end_image)endAsset=null;if(!w.reference_images)referenceAssets=[];
+  }
   const op=apiOperation(),upscale=op==='upscale',variation=op==='variation';
   // A seed variation needs a generated image, so it is offered only when one is the source.
   $('#operation').querySelector('[value=variation]').disabled=!(variation||(sourceAsset&&!isVideo(sourceAsset)&&['txt2img','variation'].includes(sourceAsset.recipe.operation||'txt2img')));
   $('#video-controls').hidden=!video;$('#refinement-section').hidden=video;
   // Animating defaults to a canvas with the source image's shape; the server picks the size.
   const auto=$('#dimensions').querySelector('[value=auto]');
-  if(op==='img2vid'&&!auto){const o=el('option','','Match the source image');o.value='auto';$('#dimensions').prepend(o);$('#dimensions').value='auto';}else if(op!=='img2vid'&&auto)auto.remove();
-  $('#prompt').placeholder=op==='img2vid'?'Describe the motion and the sound: what happens after this frame…':op==='edit'?'Describe the change: what to alter, and what must stay the same…':video?'Describe the clip you want to make, including sounds and speech…':'Describe the image you want to make…';
-  showSlot('source',sourceAsset,video?!!w?.start_image:m!=='image',video?'START IMAGE · OPTIONAL':op==='edit'?'IMAGE TO CHANGE':'SOURCE IMAGE',video?'The clip opens on this image. Choose or drop a file here, or open an image in Gallery and choose Animate.':'Choose or drop a file here, or open an image in Gallery and use its buttons.');
+  const fitted=op==='img2vid'||op==='vid2vid';
+  if(fitted&&!auto){const o=el('option','',op==='vid2vid'?'Match the source video':'Match the source image');o.value='auto';$('#dimensions').prepend(o);$('#dimensions').value='auto';}else if(!fitted&&auto)auto.remove();
+  $('#prompt').placeholder=op==='img2vid'?'Describe the motion and the sound: what happens after this frame…':op==='vid2vid'?'Describe how the new clip should look and sound; its motion follows the video. Name reference images by their tags: <Picture 1>…':w?.reference_images&&video?'Describe the clip, naming each reference image by its tag: <Picture 1> walks into the room…':op==='edit'?'Describe the change: what to alter, and what must stay the same…':video?'Describe the clip you want to make, including sounds and speech…':'Describe the image you want to make…';
+  const follows=video&&!!w?.control_video;
+  showSlot('source',sourceAsset,video?!!w?.start_image||follows:m!=='image',follows?'VIDEO TO FOLLOW · OPTIONAL':video?(w?.image_required?'START IMAGE':'START IMAGE · OPTIONAL'):op==='edit'?'IMAGE TO CHANGE':'SOURCE IMAGE',follows?'The new clip follows this clip\'s motion and outlines. Choose one from the gallery, or open a clip in Gallery and choose Restyle.':video?'The clip opens on this image. Choose or drop a file here, or open an image in Gallery and choose Animate.':'Choose or drop a file here, or open an image in Gallery and use its buttons.');
+  // A video to follow comes from the gallery; Import files brings an outside one in first.
+  $('#source-upload').hidden=follows;
+  showReferences(video?w:null);
   showSlot('end',endAsset,video&&!!w?.end_image,'END IMAGE · OPTIONAL','The clip finishes on this image. Choose or drop a file here; use it alone or with a start image.');
   $('#variation-controls').hidden=!variation;$('#denoise-controls').hidden=op!=='refine';$('#upscale-controls').hidden=!upscale;
   $('#direction-controls').hidden=upscale;$('#sampler-controls').hidden=upscale;$('#prompt').disabled=upscale;
@@ -156,19 +212,21 @@ function updateOperation(){
   const labels={txt2img:'Generate image ↗',variation:'Generate variation ↗',refine:'Refine image ↗',upscale:'Upscale image ↗',img2vid:'Animate image ↗',edit:'Edit image ↗'};
   $('#generate-button').textContent=editingJob?'Save changes to queued job ↗':video?'Generate video ↗':labels[op];$('#operation-caption').textContent=op==='txt2img'?'Create something new':video?'Source images preserved · clip saved separately':'Original preserved · result saved separately';
   const feature=toolCapabilities[op],ref=workflows.find(w=>w.id===$('#refinement-workflow').value);
-  $('#generate-button').disabled=busy||editLocked||(op!=='txt2img'&&(!(sourceAsset||endAsset)||!feature?.available))||(!upscale&&!w?.available)||(op==='refine'&&(w?.id==='flux-schnell'||w?.media==='video'))||(op==='img2vid'&&!w?.start_image)||(op==='edit'&&!w?.source_image)||(['txt2img','refine'].includes(op)&&!!w?.source_image)||(!upscale&&!video&&$('#refinement-enabled').checked&&!ref?.available);
+  $('#generate-button').disabled=busy||editLocked||(op!=='txt2img'&&(!(sourceAsset||endAsset||referenceAssets.some(Boolean))||!feature?.available))||(!upscale&&!w?.available)||(op==='refine'&&(w?.id==='flux-schnell'||w?.media==='video'))||(op==='img2vid'&&!w?.start_image)||(video&&!!w?.image_required&&op==='txt2img')||(op==='edit'&&!w?.source_image)||(['txt2img','refine'].includes(op)&&!!w?.source_image)||(!upscale&&!video&&$('#refinement-enabled').checked&&!ref?.available);
   $('#upscale-description').textContent=sourceAsset?`Output: ${sourceAsset.width*Number($('#upscale-factor').value)} × ${sourceAsset.height*Number($('#upscale-factor').value)}. RealESRGAN renders at 4×, then resizes for a 2× result.`:'';
   for(const [id,label] of [['variation-strength','variation-label'],['denoise','denoise-label'],['refinement-denoise','refinement-label']])$('#'+label).textContent=Number($('#'+id).value).toFixed(2);
 }
 // A source that has since left the library is dropped; the rest of the settings still load.
 const findAsset=id=>id?api('/assets/'+id).catch(()=>null):null;
-async function restoreRecipe(r){sourceAsset=await findAsset(r.source_asset_id);endAsset=await findAsset(r.end_asset_id);loadRecipe(r);}
+async function restoreRecipe(r){sourceAsset=await findAsset(r.source_asset_id);endAsset=await findAsset(r.end_asset_id);referenceAssets=(await Promise.all((r.reference_asset_ids||[]).map(findAsset))).filter(Boolean);loadRecipe(r);}
 async function startImageTool(op,asset=selected){
-  endEditing(false);sourceAsset=asset;endAsset=null;const r={...asset.recipe,operation:op,source_asset_id:asset.id,end_asset_id:null,variation_seed:'-1',count:1};
+  // "Use as reference" starts a reference list with the image; every other tool takes the item as its source.
+  endEditing(false);sourceAsset=op==='ref2vid'?null:asset;endAsset=null;referenceAssets=op==='ref2vid'?[asset]:[];const r={...asset.recipe,operation:op,source_asset_id:asset.id,end_asset_id:null,variation_seed:'-1',count:1};
   if(op==='refine'){r.refinement=null;if(['flux-schnell','upscale','import'].includes(r.workflow)||r.operation==='frame'||workflows.find(w=>w.id===r.workflow)?.media==='video'||workflows.find(w=>w.id===r.workflow)?.source_image){r.workflow='sdxl';r.model='';r.steps=null;r.cfg=null;}const scale=Math.min(1,1536/Math.max(asset.width,asset.height));r.width=Math.max(256,Math.round(asset.width*scale/64)*64);r.height=Math.max(256,Math.round(asset.height*scale/64)*64);}
   if(op==='edit'){const w=workflows.find(w=>w.source_image&&w.available)||workflows.find(w=>w.source_image);Object.assign(r,{workflow:w?.id||r.workflow,model:'',steps:null,cfg:null,refinement:null,negative:'',emphasis:[],seed:'-1',prompt:''});}
   if(op==='img2vid'){const w=workflows.find(w=>w.start_image&&w.available)||workflows.find(w=>w.start_image);Object.assign(r,{workflow:w?.id||r.workflow,model:'',steps:null,cfg:null,width:null,height:null,frames:null,refinement:null,negative:'',emphasis:[],seed:'-1'});if(asset.recipe.operation==='import')r.prompt='';}
-  loadRecipe(r);$('#viewer').close();tab('generate');
+  if(op==='ref2vid'||op==='vid2vid'){const w=workflows.find(w=>w.reference_images&&w.available)||workflows.find(w=>w.reference_images);Object.assign(r,{workflow:w?.id||r.workflow,model:'',steps:null,cfg:null,width:null,height:null,frames:null,refinement:null,negative:'',emphasis:[],seed:'-1'});if(op==='ref2vid'||asset.recipe.operation==='import')r.prompt='';}
+  loadRecipe(r);if(op==='vid2vid')fitLength(asset);$('#viewer').close();tab('generate');
   if(!toolCapabilities[op]?.available)notice(toolCapabilities[op]?.issues?.join('; ')||'Connect to SPARK to use this operation.');else notice('');
 }
 $('#operation').onchange=run(async()=>{
@@ -184,9 +242,28 @@ $('#operation').onchange=run(async()=>{
 async function attachFile(file,slot){
   const form=new FormData();form.append('file',file);const asset=await api('/assets/import','POST',form);
   if(slot==='end')endAsset=asset;
+  else if(slot==='reference')setReference(asset);
   else{sourceAsset=asset;if(mode()==='refine')fitRefineCanvas(asset);}
   updateOperation();saveDraft();await refreshGallery();
 }
+// Import files (_plans/branches.md): images and MP4 videos, one at a time, each getting a Branches tree of its own.
+async function importFiles(files){
+  files=[...files];if(!files.length)return;
+  const refused=[];let done=0;
+  for(const [i,file] of files.entries()){
+    notice(`Importing ${i+1} of ${files.length}: ${file.name}…`);
+    const form=new FormData();form.append('file',file);
+    const video=file.type.startsWith('video/')||/\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(file.name);
+    if(!video&&!file.type.startsWith('image/')){refused.push(`${file.name} (not an image or an MP4 video)`);continue;}
+    try{await api(video?'/assets/import-video':'/assets/import?branch=true','POST',form);done++;}
+    catch(e){refused.push(`${file.name} (${e.message})`);}
+  }
+  notice(`Imported ${count(done,'file','files')}.`+(refused.length?` Not imported: ${refused.join('; ')}`:''));
+  await refreshGallery();
+  if(!$('#branches').hidden)await showBranches();
+}
+for(const button of document.querySelectorAll('.import-files'))button.onclick=()=>$('#import-picker').click();
+$('#import-picker').onchange=e=>{const files=[...e.target.files];e.target.value='';run(importFiles)(files);};
 // The file in a picker's change event; the picker is cleared so choosing the same file again still fires.
 function pickedFile(e){const file=e.target.files[0];e.target.value='';return file;}
 // Any box that takes an image also takes a file dragged onto it from Explorer.
@@ -203,13 +280,32 @@ function dropZone(node,onFile){
 }
 // A file dropped beside a box would otherwise make the browser leave PixAnvil to display it.
 for(const type of ['dragover','drop'])window.addEventListener(type,e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault();});
+// Import anywhere in Gallery or the Branches tree picker, including their Import files buttons.
+// Listen on the containing view once so a drop on a button or card never imports twice.
+for(const area of [$('#gallery'),$('#tree-picker')]){
+  let entered=0;
+  const hasFiles=e=>e.dataTransfer?.types.includes('Files');
+  const clear=()=>{entered=0;area.classList.remove('drop-target');};
+  area.addEventListener('dragenter',e=>{if(!hasFiles(e))return;entered++;area.classList.add('drop-target');});
+  area.addEventListener('dragover',e=>{if(!hasFiles(e))return;e.preventDefault();e.dataTransfer.dropEffect='copy';});
+  area.addEventListener('dragleave',()=>{if(entered>0&&--entered===0)clear();});
+  area.addEventListener('drop',e=>{
+    if(!hasFiles(e))return;e.preventDefault();e.stopPropagation();clear();
+    run(importFiles)([...e.dataTransfer.files]);
+  });
+  window.addEventListener('dragend',clear);
+  window.addEventListener('drop',clear);
+}
 $('#source-file').onchange=run(e=>{const file=pickedFile(e);if(file)return attachFile(file,'source');});$('#end-file').onchange=run(e=>{const file=pickedFile(e);if(file)return attachFile(file,'end');});
 dropZone($('#source-card'),file=>attachFile(file,'source'));dropZone($('#end-card'),file=>attachFile(file,'end'));
+$('#reference-file').onchange=run(e=>{const file=pickedFile(e);if(file)return attachFile(file,'reference');});dropZone($('#reference-card'),file=>attachFile(file,'reference'));
 // Any image slot can also be filled from the gallery, without exporting and re-importing a file.
 let pickerSlot='source',pickerOffset=0,pickerTimer=null;
+// The source slot of a workflow that follows a video lists clips; every other slot lists images.
+const pickerMedia=()=>pickerSlot==='source'&&videoMode()&&chosenWorkflow()?.control_video?'video':'image';
 async function openPicker(slot){
   pickerSlot=slot;
-  $('#picker-title').textContent=slot==='end'?'Choose the end image':$('#source-title').textContent.startsWith('START')?'Choose the start image':'Choose the source image';
+  $('#picker-title').textContent=slot==='end'?'Choose the end image':slot==='reference'?'Choose a reference image':pickerMedia()==='video'?'Choose the video to follow':$('#source-title').textContent.startsWith('START')?'Choose the start image':'Choose the source image';
   $('#picker-search').value='';
   await loadPicker();
   $('#picker-dialog').showModal();
@@ -217,7 +313,7 @@ async function openPicker(slot){
 }
 async function loadPicker(append=false){
   if(!append){pickerOffset=0;$('#picker-grid').replaceChildren();}
-  const response=await api(`/assets?media=image&limit=48&offset=${pickerOffset}&q=${encodeURIComponent($('#picker-search').value)}`);
+  const response=await api(`/assets?media=${pickerMedia()}&limit=48&offset=${pickerOffset}&q=${encodeURIComponent($('#picker-search').value)}`);
   pickerOffset+=response.items.length;
   for(const a of response.items){
     const item=el('button','picker-item');item.type='button';item.title=`${a.recipe.prompt} · ${a.width} × ${a.height}`;
@@ -230,9 +326,10 @@ async function loadPicker(append=false){
 }
 function pickImage(asset){
   if(pickerSlot==='end')endAsset=asset;
+  else if(pickerSlot==='reference')setReference(asset);
   else{sourceAsset=asset;if(mode()==='refine')fitRefineCanvas(asset);}
   $('#picker-dialog').close();
-  updateOperation();saveDraft();
+  updateOperation();if(isVideo(asset))fitLength(asset);saveDraft();
 }
 $('#pick-source').onclick=run(()=>openPicker('source'));
 $('#pick-end').onclick=run(()=>openPicker('end'));
@@ -318,7 +415,7 @@ async function refreshGallery(append=false){if(!append)offset=0;const response=a
 // A failed job's card: the start image it showed while queued, dimmed, with a red cross (a dark tile when it had no
 // image). It stays until the job is deleted; clicking it opens the job's details, with its error, Reuse settings and Delete.
 function failedCard(item){
-  const j=item.job,r=j.recipe,card=el('button','card failed'),frame=el('div','card-image'),source=r.source_asset_id||r.end_asset_id;
+  const j=item.job,r=j.recipe,card=el('button','card failed'),frame=el('div','card-image'),source=r.source_asset_id||r.end_asset_id||r.reference_asset_ids?.[0];
   card.setAttribute('aria-label','Failed job: '+r.prompt);card.dataset.jobId=j.id;card.title=(j.error||'Failed').split('\n')[0];
   if(source){const img=el('img');img.src=`/api/assets/${source}/thumbnail`;img.alt='';img.loading='lazy';img.onerror=()=>img.remove();frame.append(img);}
   frame.append(el('span','failed-mark','✕'),el('span','state','Failed'));
@@ -340,7 +437,7 @@ function showLatest(a){
 // Small pictures of the images a job was given: its source, or a clip's start and end image.
 function inputThumbs(r){
   const box=el('div','job-inputs');
-  for(const [id,label] of [[r.source_asset_id,r.operation==='img2vid'?'START':'SOURCE'],[r.end_asset_id,'END']]){
+  for(const [id,label] of [[r.source_asset_id,r.operation==='img2vid'?'START':r.operation==='vid2vid'?'VIDEO':'SOURCE'],[r.end_asset_id,'END'],...(r.reference_asset_ids||[]).map((id,i)=>[id,`PICTURE ${i+1}`])]){
     if(!id)continue;
     const figure=el('figure'),img=el('img');img.src=`/api/assets/${id}/thumbnail`;img.alt=label.toLowerCase()+' image';img.loading='lazy';
     // An image that has since left the library simply drops out.
@@ -381,13 +478,16 @@ function renderPending(){
   const grid=$('#gallery-grid');grid.querySelectorAll('.card.pending, .stack-pending').forEach(n=>n.remove());
   if(favorites||$('#search').value)return;
   const groups=new Map();
-  for(const j of activeJobs){const key=pendingGroupKey(j);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(j);}
+  // Reverse queue order: the job to run last comes first and the running job sits next to the finished results, so
+  // a job moved to the front moves its card at once. With nothing moved this is newest first, like the results.
+  for(const j of queueOrder(activeJobs).reverse()){const key=pendingGroupKey(j);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(j);}
   const cards=[];
   for(const [key,jobs] of groups){
     const shown=galleryGroup&&grid.querySelector(`.card[data-group-key="${CSS.escape(key)}"]`);
     if(shown){shown.append(onTheWay(jobs));continue;}
-    const j=jobs.find(job=>job.state!=='queued')||jobs[0];
-    const card=el('div','card pending'),frame=el('div','card-image'),source=j.recipe.source_asset_id||j.recipe.end_asset_id;
+    // The group's furthest-along job: the one running, else the next to start (last in this reversed order).
+    const j=jobs.find(job=>job.state!=='queued')||jobs.at(-1);
+    const card=el('div','card pending'),frame=el('div','card-image'),source=j.recipe.source_asset_id||j.recipe.end_asset_id||j.recipe.reference_asset_ids?.[0];
     card.tabIndex=0;card.setAttribute('role','button');card.setAttribute('aria-label','Show job details: '+j.recipe.prompt);
     card.onclick=()=>openJob(j);card.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openJob(j);}};
     if(source){const img=el('img');img.src=`/api/assets/${source}/thumbnail`;img.alt='';img.onerror=()=>img.remove();frame.append(img);}
@@ -405,8 +505,16 @@ function renderPending(){
 }
 let searchTimer;$('#search').oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(run(()=>refreshGallery()),250);};$('#favorites').onclick=run(async()=>{favorites=true;$('#favorites').classList.add('selected');$('#all-images').classList.remove('selected');await refreshGallery();});$('#all-images').onclick=run(async()=>{favorites=false;$('#all-images').classList.add('selected');$('#favorites').classList.remove('selected');await refreshGallery();});$('#load-more').onclick=run(()=>refreshGallery(true));
 function openAsset(a){selected=a;markSeen([a]);const video=isVideo(a),file=`/api/assets/${a.id}/file`;$('#full-image').hidden=video;$('#full-video').hidden=!video;
+  viewerClip=video?{fps:a.recipe.fps}:null;
+  if(video)api(`/assets/${a.id}/frames`).then(f=>{if(selected?.id===a.id)viewerClip={fps:f.fps};}).catch(()=>{});
   if(video){withSound($('#full-video'));if(!$('#full-video').src.endsWith(file)){$('#full-video').poster=`/api/assets/${a.id}/thumbnail`;$('#full-video').src=file;}}else{$('#full-video').removeAttribute('src');$('#full-image').src=file;$('#full-image').alt=a.recipe.prompt;}
-  $('#image-prompt').textContent=a.recipe.prompt;$('#image-details').replaceChildren();const details={Operation:a.recipe.operation||'txt2img',Model:a.recipe.model,Seed:a.recipe.seed,Size:`${a.width} × ${a.height}`,Steps:a.recipe.steps,Guidance:a.recipe.cfg,Workflow:a.recipe.workflow,File:a.path};if(video)details.Length=`${clipSeconds(a.recipe)} s · ${a.recipe.frames} frames at ${a.recipe.fps} fps`;if(a.recipe.operation==='variation'){details['Variation seed']=a.recipe.variation_seed;details.Strength=a.recipe.variation_strength;}if(a.recipe.operation==='refine')details.Denoise=a.recipe.denoise;if(a.recipe.refinement)details['Second model']=a.recipe.refinement.model;for(const [k,v]of Object.entries(details)){ $('#image-details').append(el('dt','',k),el('dd','',String(v)));}$('#image-recipe').textContent=JSON.stringify(a.recipe,null,2);$('#download-image').href=file;$('#download-image').download=a.id+(video?'.mp4':'.png');$('#download-image').textContent=video?'Download MP4':'Download PNG';$('#refine-image').disabled=$('#upscale-image').disabled=$('#animate-image').disabled=$('#edit-image').disabled=video;$('#frame-image').hidden=!video;showFrameButtons(a);$('#reuse-image').disabled=a.recipe.operation==='sequence';$('#favorite-image').textContent=a.favorite?'♥ Favorited':'♡ Favorite';$('#parent-image').hidden=!a.recipe.parent_asset_id;$('#vary-image').disabled=video||!['txt2img','variation'].includes(a.recipe.operation||'txt2img');run(updateBranchButton)(a);if(!$('#viewer').open)$('#viewer').showModal();}
+  $('#image-prompt').textContent=a.recipe.prompt;$('#image-details').replaceChildren();const details={Operation:a.recipe.operation||'txt2img',Model:a.recipe.model,Seed:a.recipe.seed,Size:`${a.width} × ${a.height}`,Steps:a.recipe.steps,Guidance:a.recipe.cfg,Workflow:a.recipe.workflow,File:a.path};if(video)details.Length=`${clipSeconds(a.recipe)} s · ${a.recipe.frames} frames at ${a.recipe.fps} fps`;if(a.recipe.operation==='variation'){details['Variation seed']=a.recipe.variation_seed;details.Strength=a.recipe.variation_strength;}if(a.recipe.operation==='refine')details.Denoise=a.recipe.denoise;if(a.recipe.refinement)details['Second model']=a.recipe.refinement.model;for(const [k,v]of Object.entries(details)){ $('#image-details').append(el('dt','',k),el('dd','',String(v)));}$('#image-recipe').textContent=JSON.stringify(a.recipe,null,2);$('#download-image').href=file;$('#download-image').download=a.id+(video?'.mp4':'.png');$('#download-image').textContent=video?'Download MP4':'Download PNG';$('#refine-image').disabled=$('#upscale-image').disabled=$('#animate-image').disabled=$('#edit-image').disabled=$('#reference-image').disabled=video;$('#restyle-image').hidden=!video;$('#frame-image').hidden=!video;showFrameButtons(a);$('#reuse-image').disabled=a.recipe.operation==='sequence'||(video&&a.recipe.operation==='import');$('#favorite-image').textContent=a.favorite?'♥ Favorited':'♡ Favorite';$('#parent-image').hidden=!a.recipe.parent_asset_id;$('#vary-image').disabled=video||!['txt2img','variation'].includes(a.recipe.operation||'txt2img');run(updateBranchButton)(a);if(!$('#viewer').open)$('#viewer').showModal();}
+// The open video's frame rate, read from its file (GET /api/assets/{id}/frames), for comma and period.
+let viewerClip=null;
+$('#viewer').addEventListener('keydown',e=>{
+  if(![',','.'].includes(e.key)||$('#full-video').hidden||!viewerClip||e.target.closest('input,textarea,select')||e.ctrlKey||e.metaKey||e.altKey)return;
+  e.preventDefault();stepFrame($('#full-video'),viewerClip,e.key==='.'?1:-1);
+});
 // Left and right arrows step through the gallery in its displayed order, loading more as needed.
 $('#viewer').addEventListener('keydown',run(async e=>{
   if(!['ArrowLeft','ArrowRight'].includes(e.key)||e.target.closest('input,textarea,select'))return;
@@ -417,7 +525,7 @@ $('#viewer').addEventListener('keydown',run(async e=>{
   if(next>=0&&next<assets.length)openAsset(assets[next]);
 }));
 $('#close-viewer').onclick=()=>$('#viewer').close();$('#viewer').addEventListener('close',()=>$('#full-video').pause());$('#reuse-image').onclick=run(async()=>{endEditing(false);await restoreRecipe(selected.recipe);$('#viewer').close();tab('generate');});$('#favorite-image').onclick=run(async()=>{selected=await api('/assets/'+selected.id,'PUT',{favorite:!selected.favorite,rating:selected.rating});openAsset(selected);await refreshGallery();});
-$('#vary-image').onclick=run(()=>startImageTool('variation'));$('#refine-image').onclick=run(()=>startImageTool('refine'));$('#upscale-image').onclick=run(()=>startImageTool('upscale'));$('#animate-image').onclick=run(()=>startImageTool('img2vid'));$('#edit-image').onclick=run(()=>startImageTool('edit'));
+$('#vary-image').onclick=run(()=>startImageTool('variation'));$('#refine-image').onclick=run(()=>startImageTool('refine'));$('#upscale-image').onclick=run(()=>startImageTool('upscale'));$('#animate-image').onclick=run(()=>startImageTool('img2vid'));$('#edit-image').onclick=run(()=>startImageTool('edit'));$('#reference-image').onclick=run(()=>startImageTool('ref2vid'));$('#restyle-image').onclick=run(()=>startImageTool('vid2vid'));
 // A clip's first frame becomes an ordinary image, ready for Edit and then Animate.
 $('#frame-image').onclick=run(async()=>{const frame=await api(`/assets/${selected.id}/first-frame`,'POST');await refreshGallery();openAsset(frame);});
 $('#parent-image').onclick=run(async()=>openAsset(await api('/assets/'+selected.recipe.parent_asset_id)));
@@ -425,7 +533,7 @@ $('#parent-image').onclick=run(async()=>openAsset(await api('/assets/'+selected.
 async function deleteRecord(path,question){
   if(!confirm(question))return false;
   const result=await api(path,'DELETE');
-  for(const id of result.deleted_assets){if(sourceAsset?.id===id)sourceAsset=null;if(endAsset?.id===id)endAsset=null;if(latestId===id)latestId='';}
+  for(const id of result.deleted_assets){if(sourceAsset?.id===id)sourceAsset=null;if(endAsset?.id===id)endAsset=null;referenceAssets=referenceAssets.filter(a=>a?.id!==id);if(latestId===id)latestId='';}
   if(workflows.length){updateOperation();saveDraft();}
   notice(result.leftover_files.length?`Deleted, but these files could not be removed: ${result.leftover_files.join(', ')}`:'');
   await Promise.all([refreshGallery(),refreshJobs()]);
@@ -435,7 +543,7 @@ async function deleteRecord(path,question){
 function resetForm(){
   editingJob=null;editLocked=false;stashedDraft=null;showEditing();
   localStorage.removeItem('pixanvil-draft');
-  sourceAsset=null;endAsset=null;optionsWorkflow='';
+  sourceAsset=null;endAsset=null;referenceAssets=[];optionsWorkflow='';
   $('#generation-form').reset();$('#search').value='';
   if(workflows.length){setMode('image','flux-dev');setModelOptions($('#workflow').value);refinementModels();}
   updateLabels();
@@ -667,7 +775,9 @@ async function loadTrees(){
     const card=el('button','card');card.setAttribute('aria-label','Open tree: '+t.name);
     const frame=el('div','card-image');
     if(t.thumbnail){const img=el('img');img.src=t.thumbnail;img.alt='';img.loading='lazy';frame.append(img);}
-    if(t.pending)frame.append(el('span','play',`${t.pending} rendering`));
+    // Clips on their way: those ComfyUI is working on, and those still waiting in the queue.
+    const rendering=t.pending-(t.queued||0);
+    if(t.pending)frame.append(el('span','play',[rendering?`${rendering} rendering`:'',t.queued?`${t.queued} queued`:''].filter(Boolean).join(' · ')));
     if(t.unseen)frame.append(el('span','new-badge',`${t.unseen} new`));
     const text=el('div','card-text');text.append(el('strong','',t.name),el('span','',`${count(t.clips,'clip','clips')} · ${t.seconds} s of footage`));
     card.append(frame,text,el('small','',`${count(t.nodes,'image','images')} / ${new Date(t.updated).toLocaleDateString()}`));
@@ -2168,11 +2278,13 @@ function stepFrame(video,clip,by){
   const n=Math.min(Math.max(playerFrame(video,clip)+by,firstFrame(clip)),lastFrame(video,clip));
   video.currentTime=(n+.5)/clip.fps;
 }
+// Keys that step one frame: the arrows in the Branches player, and comma and period in every video viewer.
+const FRAME_KEYS={ArrowLeft:-1,ArrowRight:1,',':-1,'.':1};
 document.addEventListener('keydown',e=>{
-  if(!['ArrowLeft','ArrowRight'].includes(e.key)||!frameClip||$('#branches').hidden||document.querySelector('dialog[open]'))return;
+  if(!(e.key in FRAME_KEYS)||!frameClip||$('#branches').hidden||document.querySelector('dialog[open]'))return;
   if(e.target.closest?.('input,textarea,select')||e.ctrlKey||e.metaKey||e.altKey)return;
   const video=$('#branch-preview video');if(!video)return;
-  e.preventDefault();e.stopPropagation();stepFrame(video,frameClip,e.key==='ArrowRight'?1:-1);
+  e.preventDefault();e.stopPropagation();stepFrame(video,frameClip,FRAME_KEYS[e.key]);
 },true);
 // A playing take gets a frame strip laid over the top of its player (the frame showing, with buttons to step one
 // frame), and, under the player, what to make from that frame. Each action splits the take there first (splitting at
@@ -2183,7 +2295,7 @@ function fromHere(take,video){
   for(const event of ['timeupdate','seeked','loadedmetadata','pause'])video.addEventListener(event,show);
   const back=el('button','','‹'),next=el('button','','›');
   back.type=next.type='button';
-  back.title='Pause and step back one frame (left arrow key)';next.title='Pause and step forward one frame (right arrow key)';
+  back.title='Pause and step back one frame (left arrow or comma key)';next.title='Pause and step forward one frame (right arrow or period key)';
   back.setAttribute('aria-label',back.title);next.setAttribute('aria-label',next.title);
   back.onclick=()=>stepFrame(video,take,-1);next.onclick=()=>stepFrame(video,take,1);
   bar.append(back,text,next);show();

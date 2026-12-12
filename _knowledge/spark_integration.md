@@ -24,6 +24,32 @@ MiniMax H3 runs on SPARK in the same ComfyUI as everything else (it needs 0.30.0
 - **PixAnvil:** `workflows/minimax-h3-video.json`. H3 takes frame counts of 17n+5 and has no negative prompt; Sulphur takes 8n+1. Each video package declares its own frame rule, lengths and canvases.
 - **Switching cost:** the first H3 render after a Sulphur render took 111 s against 80 s on a fresh start, so expect model reloading when alternating between the two.
 
+## Wan 2.2 image-to-video and the unused H3 models (2026-12-07)
+
+All four runs below were API graphs sent straight to ComfyUI 0.45.4 on SPARK, with the queue empty. Test outputs are in `~/ai/comfyui/output/video/pixanvil_*_test_*.mp4`.
+
+**Wan 2.2 I2V A14B** (`workflows/wan22-video.json`), on built-in nodes only:
+
+- **Files already there:** `diffusion_models/Wan2_2-I2V-A14B-HIGH_fp8_e4m3fn_scaled_KJ.safetensors`, `diffusion_models/I2V/Wan2_2-I2V-A14B-LOW_fp8_e4m3fn_scaled_KJ.safetensors` (15 GB each), `loras/wan22-lightning-i2v/Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/{high,low}_noise_model.safetensors`, `vae/Wan2.1_VAE.pth`. Kijai's files and the original `.pth` VAE load in `UNETLoader` and `VAELoader`.
+- **Downloaded:** `text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors` (6.7 GB, `~/ai/scripts/wan22_download.sh`). The existing `models_t5_umt5-xxl-enc-bf16.pth` is listed by `CLIPLoader` but fails in `CLIPTextEncode` with "Cannot copy out of meta tensor"; it only works in the WanVideoWrapper nodes.
+- **Graph:** ComfyUI's `video_wan2_2_14B_i2v` template with the 4-step LoRAs: shift 5, euler/simple, CFG 1, steps 0-2 on the high-noise model and 2-4 on the low-noise model. `WanFirstLastFrameToVideo` takes a start image, an end image or both; all three were rendered and hold the given frames.
+- **Times:** 81 frames (5.1 s at 16 fps) from a start image: 126 s at 832 × 480, 371 s at 1280 × 704 (about 80 s per step). 49 frames at 832 × 448 with the models loaded: 71 s with start and end images, 55 s with an end image only.
+- **Limits:** no text-to-video model for Wan 2.2 is installed, no audio, and CFG 1 means a negative prompt does nothing, so PixAnvil offers none. Memory during the 720p run: 70 GB used of 119 GB.
+
+**MiniMax H3 reference-to-video** (`minimax_h3_ref2va` with its 4-step LoRA; not in PixAnvil yet): `MiniMaxH3ReferenceToVideo` with one image on `ref_images.ref_image_0` and a prompt naming it `<Picture 1>` rendered 124 frames at 832 × 448 in 75 s. The character from the reference image appeared in a new scene. The node takes up to 9 images, 3 videos and 3 audio clips.
+
+**MiniMax H3 Fun ControlNet** (not in PixAnvil yet): `ModelPatchLoader` + `MiniMaxH3FunControlNetApply` on the `ref2va` model, with a control video made by `LoadVideo` → `GetVideoComponents` → `ImageScale` → `Canny`, rendered 124 frames at 832 × 448 in 96 s and followed the source clip's outline. Canny thresholds 0.4/0.8 found almost no edges in a dark clip; lower ones are needed. Depth and pose control need models that are not on SPARK (MoGe or Depth Anything 3; `sdpose_wholebody_fp16` and `rt_detr_v4-x-hgnet_fp16`). The installed patch is `..._union_2.0_...`; ComfyUI's template names the older `..._union_pruned_...` file.
+
+Disk after the download: 511 GB of 3.7 TB used.
+
+**In PixAnvil since 2026-12-11** as `workflows/minimax-h3-reference.json`. Findings from building it:
+
+- Reference images go in as `ref_images.ref_image_0` … `ref_image_8` on `MiniMaxH3ReferenceToVideo`; the node scales them itself (`ref_image_size: match`).
+- Canny at 0.1/0.3 on a bright, detailed 832 × 512 clip gave control the model followed closely (pose and framing kept through a full restyle).
+- `LoadVideo` accepts `pixanvil/<name>.mp4` uploaded through `/upload/image`, the same route as images.
+- `MiniMaxH3AddGuide` (anchor an image at a frame index) chains after `MiniMaxH3ReferenceToVideo` on the `ref2va` model in ComfyUI's `video_minimax_h3_multiframe_reference` template. Not run here.
+- Three jobs through PixAnvil's engine: 84 to 88 s each for 4.5 to 5.2 s clips, models already loaded.
+
 ## Models added 2026-11-24
 
 Fetched by `~/ai/scripts/plans_download.sh` on SPARK (resumable; log beside it), all from `Comfy-Org` repositories on Hugging Face, about 59 GB:

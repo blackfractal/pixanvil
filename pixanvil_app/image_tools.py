@@ -14,6 +14,8 @@ def capabilities(info):
         'upscale':['LoadImage','UpscaleModelLoader','ImageUpscaleWithModel','ImageScale'],
         'img2vid':['LoadImage','ImageScale'],
         'edit':['LoadImage','FluxKontextImageScale','TextEncodeQwenImageEditPlus'],
+        'ref2vid':['LoadImage','MiniMaxH3ReferenceToVideo'],
+        'vid2vid':['LoadVideo','GetVideoComponents','ModelPatchLoader','MiniMaxH3FunControlNetApply'],
     }
     result={}
     for operation,names in needed.items():
