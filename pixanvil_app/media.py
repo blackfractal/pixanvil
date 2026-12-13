@@ -185,21 +185,18 @@ ADAPTER_TAG = re.compile(r'<(lora|lyco|hypernet):([^:>]+)(?::([^:>]*))?[^>]*>')
 
 
 def take_adapter_tags(prompt):
-    """(prompt without tags, LoRAs, hypernetwork) from an A1111 prompt.
+    """(prompt without tags, LoRAs, hypernetworks) from an A1111 prompt.
 
-    A1111 names LoRAs and a hypernetwork in the prompt as `<lora:name:weight>` and `<hypernet:name:weight>`, then
+    A1111 names LoRAs and hypernetworks in the prompt as `<lora:name:weight>` and `<hypernet:name:weight>`, then
     removes the tags before the model reads it. Names are file names without folder or extension; matching them to
-    installed files is left to the page. A1111 applies one hypernetwork, so only the first is kept."""
-    loras, hypernetwork = [], None
+    installed files is left to the page."""
+    loras, hypernetworks = [], []
     for kind, name, weight in ADAPTER_TAG.findall(prompt):
         try: weight = float(weight)
         except ValueError: weight = 1.0
-        if kind == 'hypernet':
-            hypernetwork = hypernetwork or {'name': name.strip(), 'weight': weight}
-        else:
-            loras.append({'name': name.strip(), 'weight': weight, 'enabled': True})
+        (hypernetworks if kind == 'hypernet' else loras).append({'name': name.strip(), 'weight': weight, 'enabled': True})
     text = re.sub(r'(?:\s*,)+\s*,', ',', ADAPTER_TAG.sub('', prompt))
-    return re.sub(r'[ \t]{2,}', ' ', text).strip(' ,\n'), loras, hypernetwork
+    return re.sub(r'[ \t]{2,}', ' ', text).strip(' ,\n'), loras, hypernetworks
 
 
 def inspect_image(data):
@@ -215,12 +212,12 @@ def inspect_image(data):
             tail=lines[-1] if lines and re.search(r'Steps: \d+',lines[-1]) else ''
             body='\n'.join(lines[:-1]) if tail else text
             prompt,sep,negative=body.partition('\nNegative prompt: ')
-            prompt,loras,hypernetwork=take_adapter_tags(prompt)
+            prompt,loras,hypernetworks=take_adapter_tags(prompt)
             for match in re.finditer(r'(?:^|,\s*)([\w /-]+):\s*("(?:[^"\\]|\\.)*"|[^,]*)',tail):
                 val=match.group(2)
                 fields[match.group(1)]=json.loads(val) if val.startswith('"') else val.strip()
             recipe={'prompt':prompt,'negative':negative if sep else '', 'seed':fields.get('Seed','-1'),
-                    'model':fields.get('Model',''),'loras':loras,'hypernetwork':hypernetwork}
+                    'model':fields.get('Model',''),'loras':loras,'hypernetworks':hypernetworks}
             for src,dest in [('Steps','steps'),('CFG scale','cfg')]:
                 if src in fields:
                     try: recipe[dest]=float(fields[src]) if dest=='cfg' else int(fields[src])

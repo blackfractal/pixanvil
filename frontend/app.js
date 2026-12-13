@@ -6,8 +6,8 @@ let workflows=[],presets=[],assets=[],selected=null,metadata=null,favorites=fals
 let sourceAsset=null,endAsset=null,toolCapabilities={};
 // A video workflow's reference images, in prompt order: the first is <Picture 1>. A null is a line still waiting for its image.
 let referenceAssets=[];
-// Add-ons to the checkpoint. LoRAs are applied in list order, each {name, weight, enabled}; one hypernetwork {name, weight} or none.
-let loraStack=[],hypernetworkChoice=null;
+// Extra networks added to the checkpoint, each {kind: 'lora' or 'hypernetwork', name, weight, enabled}. LoRAs come first, then hypernetworks.
+let networkStack=[];
 let activeJobs=[],latestId='',latestAsset=null;
 // The take playing alone in the Branches panel, whose frames the arrow keys step through while it is showing.
 let frameClip=null;
@@ -92,7 +92,7 @@ function data(){
     frames:video?Number($('#duration').value):null,fps:null,
     operation,source_asset_id:['txt2img','ref2vid'].includes(operation)?null:sourceAsset?.id||null,end_asset_id:operation==='img2vid'?endAsset?.id||null:null,
     reference_asset_ids:['ref2vid','vid2vid'].includes(operation)?referenceAssets.filter(Boolean).map(a=>a.id):[],
-    loras:upscale?[]:loraStack.map(l=>({...l})),hypernetwork:upscale||!hypernetworkChoice?null:{...hypernetworkChoice},
+    loras:upscale?[]:networksOf('lora'),hypernetworks:upscale?[]:networksOf('hypernetwork'),
     variation_seed:$('#variation-seed').value,variation_strength:Number($('#variation-strength').value),denoise:Number($('#denoise').value),scale:Number($('#upscale-factor').value),upscale_model:$('#upscale-model').value,
     refinement:!upscale&&!video&&$('#refinement-enabled').checked?{workflow:$('#refinement-workflow').value,model:$('#refinement-model').value,steps:Number($('#refinement-steps').value),denoise:Number($('#refinement-denoise').value)}:null};
 }
@@ -193,67 +193,69 @@ function installedName(name,list){
   const found=list.filter(n=>shortName(n)===name);
   return found.length===1?found[0]:null;
 }
-function adapterOptions(names){
+const KINDS={lora:{label:'LoRA',list:'loras'},hypernetwork:{label:'Hypernetwork',list:'hypernetworks'}};
+// The picker on each line offers every installed extra network: LoRAs under their folders, then hypernetworks.
+// An option's value is its kind and file together, so choosing a file also sets what kind the line is.
+function networkOptions(w){
   const groups=new Map();
-  for(const name of names){const folder=name.split('/').slice(1,-1).join(' / ');if(!groups.has(folder))groups.set(folder,[]);groups.get(folder).push(name);}
-  return [...groups].flatMap(([folder,items])=>{
-    const options=items.map(name=>{const o=el('option','',shortName(name));o.value=name;return o;});
-    if(!folder)return options;
-    const group=el('optgroup');group.label=folder;group.append(...options);return [group];
-  });
+  for(const [kind,{label,list}] of Object.entries(KINDS))for(const name of w[list]||[]){
+    const folder=name.split('/').slice(kind==='lora'?1:0,-1).join(' / '),title=`${label}s${folder?' · '+folder:''}`;
+    if(!groups.has(title))groups.set(title,[]);
+    const o=el('option','',shortName(name));o.value=`${kind}:${name}`;groups.get(title).push(o);
+  }
+  return [...groups].map(([title,options])=>{const group=el('optgroup');group.label=title;group.append(...options);return group;});
 }
 function showAdapters(w){
-  const loras=w?.loras;
-  $('#adapter-section').hidden=!loras;
-  if(!loras){loraStack=[];hypernetworkChoice=null;return;}
-  loraStack=loraStack.filter(l=>loras.includes(l.name));
+  const takes=!!w?.loras;
+  $('#adapter-section').hidden=!takes;
+  if(!takes){networkStack=[];return;}
+  // Switching to another model family drops what that family cannot load. LoRAs are applied before hypernetworks
+  // whatever order they were added in, so the list shows them that way.
+  networkStack=networkStack.filter(n=>(w[KINDS[n.kind].list]||[]).includes(n.name)).sort((a,b)=>(a.kind!=='lora')-(b.kind!=='lora'));
   const changed=()=>{updateOperation();saveDraft();};
   const button=(text,title,action,disabled=false)=>{const b=el('button','text-button',text);b.type='button';b.title=title;b.disabled=disabled;b.onclick=action;return b;};
-  const move=(index,by)=>{loraStack.splice(index+by,0,...loraStack.splice(index,1));changed();};
-  $('#lora-list').replaceChildren(...loraStack.map((lora,index)=>{
-    const line=el('div','lora-line'+(lora.enabled?'':' off'));
-    const on=el('input');on.type='checkbox';on.checked=lora.enabled;on.title='Use this LoRA. Switched off, it stays in the list and is left out of the render';
-    on.onchange=()=>{lora.enabled=on.checked;changed();};
-    const pick=el('select');pick.title='The LoRA file';pick.append(...adapterOptions(loras));pick.value=lora.name;
-    pick.onchange=()=>{lora.name=pick.value;saveDraft();};
-    const weight=el('input');weight.type='number';weight.min=-5;weight.max=5;weight.step=.05;weight.value=lora.weight;
-    weight.title='How strongly this LoRA is applied: 0 has no effect, 1 is full strength. One weight for the model and the text encoder, as in A1111';
-    weight.onchange=()=>{lora.weight=Number(weight.value)||0;saveDraft();};
-    line.append(on,pick,weight,button('↑','Apply this LoRA earlier',()=>move(index,-1),index===0),
-      button('↓','Apply this LoRA later',()=>move(index,1),index===loraStack.length-1),
-      button('Remove','Take this LoRA out of the list',()=>{loraStack.splice(index,1);changed();}));
+  const move=(index,by)=>{networkStack.splice(index+by,0,...networkStack.splice(index,1));changed();};
+  $('#network-list').replaceChildren(...networkStack.map((network,index)=>{
+    const line=el('div','lora-line'+(network.enabled?'':' off')),label=KINDS[network.kind].label;
+    const on=el('input');on.type='checkbox';on.checked=network.enabled;on.title=`Use this ${label}. Switched off, it stays in the list and is left out of the render`;
+    on.onchange=()=>{network.enabled=on.checked;changed();};
+    const pick=el('select');pick.title='The file. LoRAs and hypernetworks are listed in separate groups';pick.append(...networkOptions(w));pick.value=`${network.kind}:${network.name}`;
+    pick.onchange=()=>{const at=pick.value.indexOf(':');network.kind=pick.value.slice(0,at);network.name=pick.value.slice(at+1);changed();};
+    const weight=el('input');weight.type='number';weight.min=-5;weight.max=5;weight.step=.05;weight.value=network.weight;
+    weight.title='How strongly it is applied: 0 has no effect, 1 is full strength';
+    weight.onchange=()=>{network.weight=Number(weight.value)||0;saveDraft();};
+    // Order matters only among networks of the same kind.
+    line.append(on,el('span','tag',label.toUpperCase()),pick,weight,
+      button('↑',`Apply this ${label} earlier`,()=>move(index,-1),networkStack[index-1]?.kind!==network.kind),
+      button('↓',`Apply this ${label} later`,()=>move(index,1),networkStack[index+1]?.kind!==network.kind),
+      button('Remove','Take it out of the list',()=>{networkStack.splice(index,1);changed();}));
     return line;
   }));
-  $('#add-lora').disabled=!loras.length||loraStack.length>=16;
-  $('#lora-note').textContent=!loras.length?`No LoRAs are installed for this workflow. Copy them into loras/${w.adapters.loras} on SPARK and reload the page.`:loraStack.length?'Applied top to bottom. Nothing is added to the prompt; a LoRA that has a trigger word still needs it typed there.':'';
-  const networks=w.hypernetworks||[];
-  if(hypernetworkChoice&&!networks.includes(hypernetworkChoice.name))hypernetworkChoice=null;
-  $('#hypernetwork-row').hidden=!networks.length;
-  const none=el('option','','None');none.value='';
-  $('#hypernetwork').replaceChildren(none,...networks.map(name=>{const o=el('option','',shortName(name));o.value=name;return o;}));
-  $('#hypernetwork').value=hypernetworkChoice?.name||'';$('#hypernetwork-weight').value=hypernetworkChoice?.weight??1;
-  $('#hypernetwork-weight').disabled=!hypernetworkChoice;
+  const installed=w.loras.length+(w.hypernetworks||[]).length;
+  $('#add-network').disabled=!installed||networkStack.length>=24;
+  const folders=`loras/${w.adapters.loras}`+(w.adapters.hypernetworks?' or hypernetworks/':'');
+  $('#network-note').textContent=!installed?`None are installed for this workflow. Copy files into ${folders} on SPARK and reload the page.`
+    :networkStack.length?(w.adapters.hypernetworks?'LoRAs are applied first, top to bottom, then hypernetworks.':'Applied top to bottom.')+' Nothing is added to the prompt; a LoRA that has a trigger word still needs it typed there.'
+    :`Installed: ${w.loras.length} LoRA${w.loras.length===1?'':'s'}`+(w.adapters.hypernetworks?`, ${w.hypernetworks.length} hypernetwork${w.hypernetworks.length===1?'':'s'}`:'')+'.';
 }
-$('#add-lora').onclick=()=>{
-  const loras=chosenWorkflow().loras,used=new Set(loraStack.map(l=>l.name));
-  loraStack.push({name:loras.find(n=>!used.has(n))||loras[0],weight:1,enabled:true});updateOperation();saveDraft();
+// A new line starts on the first installed file that is not in the list yet; its picker changes it to any other.
+$('#add-network').onclick=()=>{
+  const w=chosenWorkflow(),used=new Set(networkStack.map(n=>`${n.kind}:${n.name}`));
+  const all=Object.entries(KINDS).flatMap(([kind,{list}])=>(w[list]||[]).map(name=>({kind,name})));
+  networkStack.push({...(all.find(n=>!used.has(`${n.kind}:${n.name}`))||all[0]),weight:1,enabled:true});updateOperation();saveDraft();
 };
-$('#hypernetwork').onchange=()=>{hypernetworkChoice=$('#hypernetwork').value?{name:$('#hypernetwork').value,weight:Number($('#hypernetwork-weight').value)||0}:null;updateOperation();saveDraft();};
-$('#hypernetwork-weight').onchange=()=>{if(hypernetworkChoice)hypernetworkChoice.weight=Number($('#hypernetwork-weight').value)||0;saveDraft();};
-// Settings from a recipe or an A1111 PNG: each add-on is matched to an installed file, and any that is not installed is named and left out.
+// Settings from a recipe or an A1111 PNG: each network is matched to an installed file, and any that is not installed is named and left out.
 function loadAdapters(r){
   const w=chosenWorkflow(),missing=[];
-  loraStack=[];hypernetworkChoice=null;
-  for(const lora of r.loras||[]){
-    const name=w?.loras?installedName(lora.name,w.loras):null;
-    if(name)loraStack.push({name,weight:lora.weight??1,enabled:lora.enabled!==false});else missing.push(lora.name);
-  }
-  if(r.hypernetwork){
-    const name=w?.hypernetworks?installedName(r.hypernetwork.name,w.hypernetworks):null;
-    if(name)hypernetworkChoice={name,weight:r.hypernetwork.weight??1};else missing.push(r.hypernetwork.name);
+  networkStack=[];
+  for(const [kind,{list}] of Object.entries(KINDS))for(const item of r[list]||[]){
+    const name=w?.[list]?installedName(item.name,w[list]):null;
+    if(name)networkStack.push({kind,name,weight:item.weight??1,enabled:item.enabled!==false});else missing.push(item.name);
   }
   if(missing.length)notice(`Not installed for this workflow, so left out: ${missing.join(', ')}`);
 }
+// What the request and the recipe hold: the list split by kind, each in its own order.
+const networksOf=kind=>networkStack.filter(n=>n.kind===kind).map(({name,weight,enabled})=>({name,weight,enabled}));
 // A word in the prompt that is the name of an installed embedding is used as that embedding (the server applies the same rule).
 function showEmbeddings(){
   const names=(!videoMode()&&chosenWorkflow()?.embeddings||[]).map(fileName),words=new Map(names.map(n=>[n.toLowerCase(),n])),found=[];
@@ -602,7 +604,7 @@ function openAsset(a){selected=a;markSeen([a]);const video=isVideo(a),file=`/api
   viewerClip=video?{fps:a.recipe.fps}:null;
   if(video)api(`/assets/${a.id}/frames`).then(f=>{if(selected?.id===a.id)viewerClip={fps:f.fps};}).catch(()=>{});
   if(video){withSound($('#full-video'));if(!$('#full-video').src.endsWith(file)){$('#full-video').poster=`/api/assets/${a.id}/thumbnail`;$('#full-video').src=file;}}else{$('#full-video').removeAttribute('src');$('#full-image').src=file;$('#full-image').alt=a.recipe.prompt;}
-  $('#image-prompt').textContent=a.recipe.prompt;$('#image-details').replaceChildren();const details={Operation:a.recipe.operation||'txt2img',Model:a.recipe.model,Seed:a.recipe.seed,Size:`${a.width} × ${a.height}`,Steps:a.recipe.steps,Guidance:a.recipe.cfg,Workflow:a.recipe.workflow,File:a.path};if(video)details.Length=`${clipSeconds(a.recipe)} s · ${a.recipe.frames} frames at ${a.recipe.fps} fps`;if(a.recipe.operation==='variation'){details['Variation seed']=a.recipe.variation_seed;details.Strength=a.recipe.variation_strength;}if(a.recipe.operation==='refine')details.Denoise=a.recipe.denoise;if(a.recipe.refinement)details['Second model']=a.recipe.refinement.model;if(a.recipe.loras?.length)details.LoRAs=a.recipe.loras.map(l=>`${shortName(l.name)} × ${l.weight}${l.enabled===false?' (off)':''}`).join(', ');if(a.recipe.hypernetwork)details.Hypernetwork=`${shortName(a.recipe.hypernetwork.name)} × ${a.recipe.hypernetwork.weight}`;if(a.recipe.embeddings?.length)details.Embeddings=a.recipe.embeddings.map(fileName).join(', ');for(const [k,v]of Object.entries(details)){ $('#image-details').append(el('dt','',k),el('dd','',String(v)));}$('#image-recipe').textContent=JSON.stringify(a.recipe,null,2);$('#download-image').href=file;$('#download-image').download=a.id+(video?'.mp4':'.png');$('#download-image').textContent=video?'Download MP4':'Download PNG';$('#refine-image').disabled=$('#upscale-image').disabled=$('#animate-image').disabled=$('#edit-image').disabled=$('#reference-image').disabled=video;$('#restyle-image').hidden=!video;$('#frame-image').hidden=!video;showFrameButtons(a);$('#reuse-image').disabled=a.recipe.operation==='sequence'||(video&&a.recipe.operation==='import');$('#favorite-image').textContent=a.favorite?'♥ Favorited':'♡ Favorite';$('#parent-image').hidden=!a.recipe.parent_asset_id;$('#vary-image').disabled=video||!['txt2img','variation'].includes(a.recipe.operation||'txt2img');run(updateBranchButton)(a);if(!$('#viewer').open)$('#viewer').showModal();}
+  $('#image-prompt').textContent=a.recipe.prompt;$('#image-details').replaceChildren();const details={Operation:a.recipe.operation||'txt2img',Model:a.recipe.model,Seed:a.recipe.seed,Size:`${a.width} × ${a.height}`,Steps:a.recipe.steps,Guidance:a.recipe.cfg,Workflow:a.recipe.workflow,File:a.path};if(video)details.Length=`${clipSeconds(a.recipe)} s · ${a.recipe.frames} frames at ${a.recipe.fps} fps`;if(a.recipe.operation==='variation'){details['Variation seed']=a.recipe.variation_seed;details.Strength=a.recipe.variation_strength;}if(a.recipe.operation==='refine')details.Denoise=a.recipe.denoise;if(a.recipe.refinement)details['Second model']=a.recipe.refinement.model;if(a.recipe.loras?.length)details.LoRAs=a.recipe.loras.map(l=>`${shortName(l.name)} × ${l.weight}${l.enabled===false?' (off)':''}`).join(', ');if(a.recipe.hypernetworks?.length)details.Hypernetworks=a.recipe.hypernetworks.map(n=>`${shortName(n.name)} × ${n.weight}${n.enabled===false?' (off)':''}`).join(', ');if(a.recipe.embeddings?.length)details.Embeddings=a.recipe.embeddings.map(fileName).join(', ');for(const [k,v]of Object.entries(details)){ $('#image-details').append(el('dt','',k),el('dd','',String(v)));}$('#image-recipe').textContent=JSON.stringify(a.recipe,null,2);$('#download-image').href=file;$('#download-image').download=a.id+(video?'.mp4':'.png');$('#download-image').textContent=video?'Download MP4':'Download PNG';$('#refine-image').disabled=$('#upscale-image').disabled=$('#animate-image').disabled=$('#edit-image').disabled=$('#reference-image').disabled=video;$('#restyle-image').hidden=!video;$('#frame-image').hidden=!video;showFrameButtons(a);$('#reuse-image').disabled=a.recipe.operation==='sequence'||(video&&a.recipe.operation==='import');$('#favorite-image').textContent=a.favorite?'♥ Favorited':'♡ Favorite';$('#parent-image').hidden=!a.recipe.parent_asset_id;$('#vary-image').disabled=video||!['txt2img','variation'].includes(a.recipe.operation||'txt2img');run(updateBranchButton)(a);if(!$('#viewer').open)$('#viewer').showModal();}
 // The open video's frame rate, read from its file (GET /api/assets/{id}/frames), for comma and period.
 let viewerClip=null;
 $('#viewer').addEventListener('keydown',e=>{
@@ -637,7 +639,7 @@ async function deleteRecord(path,question){
 function resetForm(){
   editingJob=null;editLocked=false;stashedDraft=null;showEditing();
   localStorage.removeItem('pixanvil-draft');
-  sourceAsset=null;endAsset=null;referenceAssets=[];loraStack=[];hypernetworkChoice=null;optionsWorkflow='';
+  sourceAsset=null;endAsset=null;referenceAssets=[];networkStack=[];optionsWorkflow='';
   $('#generation-form').reset();$('#search').value='';
   if(workflows.length){setMode('image','flux-dev');setModelOptions($('#workflow').value);refinementModels();}
   updateLabels();

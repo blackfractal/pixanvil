@@ -212,16 +212,18 @@ def compile_recipe(values, info, advanced=True, embeddings=()):
         data['embeddings'] = used+[name for name in used_negative if name not in used]
         data['resolved_negative'] = resolved_negative
     adapters = package.get('adapters')
-    loras, hypernetwork = data.get('loras') or [], data.get('hypernetwork')
-    if (loras or hypernetwork) and not adapters:
+    loras, hypernetworks = data.get('loras') or [], data.get('hypernetworks') or []
+    if (loras or hypernetworks) and not adapters:
         raise ValueError('This workflow does not take LoRAs or hypernetworks')
-    # A LoRA that is switched off stays in the recipe and out of the render, so it need not be installed.
+    # One that is switched off stays in the recipe and out of the render, so it need not be installed.
     active = [lora for lora in loras if lora.get('enabled',True)]
+    active_networks = [network for network in hypernetworks if network.get('enabled',True)]
     for lora in active:
         if lora['name'] not in entry['loras']:
             raise ValueError('LoRA is not installed for this workflow: '+lora['name'])
-    if hypernetwork and hypernetwork['name'] not in entry['hypernetworks']:
-        raise ValueError('Hypernetwork is not installed for this workflow: '+hypernetwork['name'])
+    for network in active_networks:
+        if network['name'] not in entry['hypernetworks']:
+            raise ValueError('Hypernetwork is not installed for this workflow: '+network['name'])
     data['schema_version'] = 1
     data['workflow_version'] = package['version']
     data['resolved_prompt'] = resolved_prompt
@@ -233,18 +235,18 @@ def compile_recipe(values, info, advanced=True, embeddings=()):
         if field=='seed': value=int(value)
         for node, key in bindings:
             graph[node]['inputs'][key]=value
-    if active or hypernetwork:
-        # Each LoRA changes the checkpoint and its text encoder and hands both to the next, in stack order; a
+    if active or active_networks:
+        # Each LoRA changes the checkpoint and its text encoder and hands both to the next, in stack order; each
         # hypernetwork then changes the model alone. Whatever read the checkpoint now reads the end of that chain.
         model, clip = list(adapters['model']), list(adapters['clip'])
         for index, lora in enumerate(active):
             graph[f'lora-{index}'] = {'class_type':'LoraLoader','inputs':{'model':model,'clip':clip,'lora_name':lora['name'],
                                       'strength_model':lora['weight'],'strength_clip':lora['weight']}}
             model, clip = [f'lora-{index}',0], [f'lora-{index}',1]
-        if hypernetwork:
-            graph['hypernetwork'] = {'class_type':'HypernetworkLoader','inputs':{'model':model,
-                                     'hypernetwork_name':hypernetwork['name'],'strength':hypernetwork['weight']}}
-            model = ['hypernetwork',0]
+        for index, network in enumerate(active_networks):
+            graph[f'hypernetwork-{index}'] = {'class_type':'HypernetworkLoader','inputs':{'model':model,
+                                              'hypernetwork_name':network['name'],'strength':network['weight']}}
+            model = [f'hypernetwork-{index}',0]
         for node, key in adapters['model_inputs']: graph[node]['inputs'][key] = model
         for node, key in adapters['clip_inputs']: graph[node]['inputs'][key] = clip
     if operation=='edit':

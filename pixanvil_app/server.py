@@ -54,6 +54,7 @@ class Lora(BaseModel):
 class Hypernetwork(BaseModel):
     name: str = Field(min_length=1,max_length=300)
     weight: float = Field(default=1,ge=-5,le=5)
+    enabled: bool = True
 
 
 class Refinement(BaseModel):
@@ -94,9 +95,9 @@ class Generation(BaseModel):
     scale: Literal[2,4] = 2
     upscale_model: str = ''
     refinement: Refinement | None = None
-    # Applied to the checkpoint in this order, then the hypernetwork.
+    # LoRAs are applied to the checkpoint in this order, then the hypernetworks in theirs.
     loras: list[Lora] = Field(default_factory=list,max_length=16)
-    hypernetwork: Hypernetwork | None = None
+    hypernetworks: list[Hypernetwork] = Field(default_factory=list,max_length=8)
 
     @field_validator('width','height')
     @classmethod
