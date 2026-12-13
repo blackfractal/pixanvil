@@ -98,7 +98,7 @@ Generate and History show a live progress bar with counts such as **Sampling · 
 
 Prompt presets can be saved/loaded/deleted. The current preset picker replaces prompt text and emphasis while retaining the current model/settings. SDXL offers one phrase-emphasis slider; FLUX hides unsupported weighting and negative-prompt controls. Seeds travel as decimal strings through the UI/API to preserve all 64 bits. A random seed is resolved before submission; batch members receive consecutive seeds.
 
-Read PNG settings from Generate to recover PixAnvil recipes or A1111 fields. Unknown metadata is preserved in the inspection result. Arbitrary ComfyUI graphs can be inspected but are not automatically converted into forms or executed. Imported settings must be reviewed for available models and workflow compatibility.
+Read PNG settings from Generate (choose a file, drop one on the link, or drop one on the prompt box) to recover PixAnvil recipes or A1111 fields. Unknown metadata is preserved in the inspection result. Arbitrary ComfyUI graphs can be inspected but are not automatically converted into forms or executed. Imported settings must be reviewed for available models and workflow compatibility.
 
 The frontend uses native JavaScript modules and CSS, served directly by FastAPI. No Node build or frontend package installation is required. The planned React stack was provisional; v1 keeps deployment smaller while preserving backend/workflow/module boundaries.
 
