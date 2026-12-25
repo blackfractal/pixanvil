@@ -1,0 +1,23 @@
+{
+  "id":"minimax-h3-image", "version":1, "name":"MiniMax H3 Image · Text and references", "description":"Images on the local MiniMax H3 Image model, from a prompt alone or from up to nine reference images, called <Picture 1>, <Picture 2>, … in the prompt. With references, <Picture 1> is the image it changes and the result keeps its shape at about 4 megapixels; for example: put the person from <Picture 1> in the background of <Picture 2>, in the pose of <Picture 3>. Six steps, no negative prompt.",
+  "family":"minimax-h3", "media":"image", "emphasis":false, "negative":false,
+  "sampler":"euler", "scheduler":"simple",
+  "reference_images":{"node":"cond","input":"images.image_","first":1,"max":9,"pixels":4194304,"step":32,
+    "resize":{"class_type":"ImageScaleToTotalPixels","inputs":{"upscale_method":"area","megapixels":4,"resolution_steps":32}}},
+  "max_side":4096,
+  "canvases":[{"width":2048,"height":2048,"label":"Square · 2048 × 2048"},{"width":2304,"height":1792,"label":"Landscape 4:3 · 2304 × 1792"},{"width":1792,"height":2304,"label":"Portrait 3:4 · 1792 × 2304"},{"width":2752,"height":1536,"label":"Wide 16:9 · 2752 × 1536"},{"width":1536,"height":2752,"label":"Tall 9:16 · 1536 × 2752"},{"width":1024,"height":1024,"label":"Draft · 1024 × 1024"}],
+  "defaults":{"width":2048,"height":2048},
+  "model_source":["UNETLoader","unet_name"], "model_contains":["minimax_h3_image"],
+  "profiles":{"fast":{"steps":6,"cfg":1},"balanced":{"steps":6,"cfg":1},"quality":{"steps":6,"cfg":1},"maximum":{"steps":6,"cfg":1}},
+  "bindings":{"model":[["unet","unet_name"]],"prompt":[["cond","prompt"]],"width":[["cond","width"]],"height":[["cond","height"]],"seed":[["sampler","seed"]],"steps":[["sampler","steps"]],"cfg":[["sampler","cfg"]]},
+  "graph":{
+    "unet":{"class_type":"UNETLoader","inputs":{"unet_name":"","weight_dtype":"default"}},
+    "text-encoder":{"class_type":"CLIPLoader","inputs":{"clip_name":"qwen3vl_32b_minimax_h3_int8_convrot.safetensors","type":"minimax","device":"default"}},
+    "vae":{"class_type":"VAELoader","inputs":{"vae_name":"minimax_h3_image_vae_fp16.safetensors"}},
+    "cond":{"class_type":"MiniMaxH3ImageConditioning","inputs":{"clip":["text-encoder",0],"vae":["vae",0],"prompt":"","width":2048,"height":2048}},
+    "negative":{"class_type":"ConditioningZeroOut","inputs":{"conditioning":["cond",0]}},
+    "sampler":{"class_type":"KSampler","inputs":{"model":["unet",0],"positive":["cond",0],"negative":["negative",0],"latent_image":["cond",1],"seed":0,"steps":6,"cfg":1,"sampler_name":"euler","scheduler":"simple","denoise":1}},
+    "decode":{"class_type":"VAEDecode","inputs":{"samples":["sampler",0],"vae":["vae",0]}},
+    "save":{"class_type":"SaveImage","inputs":{"images":["decode",0],"filename_prefix":"PixAnvil"}}
+  }
+}

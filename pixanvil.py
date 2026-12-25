@@ -120,6 +120,10 @@ def verify_history(base,path):
     return 1 if result['missing'] else 0
 
 
+# Image workflows that build a picture from reference images (the rest that take them make clips).
+REFERENCE_IMAGE_WORKFLOWS = ('minimax-h3-image','qwen-image-21','qwen-image-21-turbo','flux3-klein','flux3-klein-base','flux2-klein')
+
+
 def main():
     parser=argparse.ArgumentParser(description='PixAnvil — local images, made on SPARK')
     sub=parser.add_subparsers(dest='command')
@@ -128,7 +132,7 @@ def main():
     serve.add_argument('--open',action='store_true')
     gen=sub.add_parser('generate',help='Generate an image or video and open its gallery (starts app if needed)')
     gen.add_argument('prompt',nargs='?',help='Omit to enter a prompt interactively')
-    gen.add_argument('--workflow',choices=['flux-dev','flux-schnell','sdxl','sd15','qwen-image-edit','sulphur-video','minimax-h3-video','minimax-h3-reference','wan22-video'],default='flux-dev')
+    gen.add_argument('--workflow',choices=['flux-dev','flux-schnell','sdxl','sd15','qwen-image-edit','minimax-h3-image','qwen-image-21','qwen-image-21-turbo','flux3-klein','flux3-klein-base','flux2-klein','sulphur-video','minimax-h3-video','minimax-h3-reference','wan22-video'],default='flux-dev')
     gen.add_argument('--model',default='')
     gen.add_argument('--quality',choices=['fast','balanced','quality','maximum'],default='quality')
     gen.add_argument('--seed',default='-1')
@@ -143,7 +147,7 @@ def main():
     gen.add_argument('--timeout',type=int,default=1800)
     gen.add_argument('--source',help='Source image, as a gallery asset id or an image file (imported first): the start image of a video workflow, or the image qwen-image-edit changes')
     gen.add_argument('--end',help='End image for a video workflow that accepts one (MiniMax H3, Wan 2.2): a gallery asset id or an image file')
-    gen.add_argument('--reference',action='append',default=[],help='Reference image for minimax-h3-reference, as a gallery asset id or an image file. Repeat for up to nine; the prompt calls them <Picture 1>, <Picture 2>, ... in this order')
+    gen.add_argument('--reference',action='append',default=[],help='Reference image for minimax-h3-reference, minimax-h3-image, qwen-image-21(-turbo), flux3-klein(-base) or flux2-klein (up to four), as a gallery asset id or an image file. Repeat for up to nine (ten for Qwen and FLUX 3 Klein); the prompt calls them <Picture 1>, <Picture 2>, ... in this order (<image1>, <image2>, ... for Qwen; <ref_image_0>, <ref_image_1>, ... for FLUX 3 Klein), and the image workflows change the first')
     gen.add_argument('--follow',help='Video for minimax-h3-reference to follow, as the gallery asset id of a clip: the new clip keeps its motion and outlines')
     gen.add_argument('--json',action='store_true',help='Print one JSON result on stdout; progress goes to stderr')
     imp=sub.add_parser('import',help='Add an outside image file to the gallery')
@@ -211,7 +215,7 @@ def main():
     payload['prompt']=prompt
     def asset_id(value): return import_file(base,value)['id'] if Path(value).is_file() else value
     if args.follow or args.reference:
-        payload['operation']='vid2vid' if args.follow else 'ref2vid'
+        payload['operation']='vid2vid' if args.follow else 'ref2img' if args.workflow in REFERENCE_IMAGE_WORKFLOWS else 'ref2vid'
         payload['source_asset_id']=args.follow
         payload['reference_asset_ids']=[asset_id(value) for value in args.reference]
     elif args.source or args.end:

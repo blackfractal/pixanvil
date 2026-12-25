@@ -1,0 +1,33 @@
+{
+  "id":"flux3-klein-base",
+  "version":1,
+  "name":"FLUX 3 Klein Base · Slow, with negative prompt",
+  "description":"The undistilled FLUX 3 Image Klein base model: fifty steps at guidance 3.5, with a negative prompt. Takes the same up to ten reference images, called <ref_image_0>, <ref_image_1>, … in the prompt; with references, <ref_image_0> is the image it changes and the result keeps its shape at about one megapixel. The base for LoRA training; for everyday images the distilled Klein is about three times faster.",
+  "family":"flux3-klein",
+  "media":"image",
+  "emphasis":false,
+  "negative":true,
+  "sampler":"euler",
+  "scheduler":"simple",
+  "reference_images":{"node": "refs", "input": "images.image", "first": 0, "max": 10, "pixels": 1048576, "step": 16, "tag": "<ref_image_{n}>", "tag_start": 0},
+  "max_side":2048,
+  "canvases":[{"width": 1024, "height": 1024, "label": "Square · 1024 × 1024"}, {"width": 1152, "height": 864, "label": "Landscape 4:3 · 1152 × 864"}, {"width": 864, "height": 1152, "label": "Portrait 3:4 · 864 × 1152"}, {"width": 1344, "height": 768, "label": "Wide 16:9 · 1344 × 768"}, {"width": 768, "height": 1344, "label": "Tall 9:16 · 768 × 1344"}, {"width": 2048, "height": 2048, "label": "Large square · 2048 × 2048"}],
+  "defaults":{"width": 1024, "height": 1024},
+  "model_source":["UNETLoader", "unet_name"],
+  "model_contains":["flux3-image-klein-base", "flux3-klein-base/"],
+  "profiles":{"fast": {"steps": 20, "cfg": 3.5}, "balanced": {"steps": 30, "cfg": 3.5}, "quality": {"steps": 50, "cfg": 3.5}, "maximum": {"steps": 60, "cfg": 3.5}},
+  "adapters":{"model":["unet",0],"model_inputs":[["sampler","model"]],"loras":"flux3-klein/"},
+  "bindings":{"model": [["unet", "unet_name"]], "prompt": [["prompt", "text"]], "width": [["latent", "width"]], "height": [["latent", "height"]], "seed": [["sampler", "seed"]], "steps": [["sampler", "steps"]], "cfg": [["sampler", "cfg"]], "negative": [["negative", "text"]]},
+  "graph":{
+    "unet":{"class_type": "UNETLoader", "inputs": {"unet_name": "", "weight_dtype": "default"}},
+    "text-encoder":{"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen3vl_4b_int8_convrot.safetensors", "type": "flux3", "device": "default"}},
+    "vae":{"class_type": "VAELoader", "inputs": {"vae_name": "flux2-vae.safetensors"}},
+    "prompt":{"class_type": "CLIPTextEncode", "inputs": {"clip": ["text-encoder", 0], "text": ""}},
+    "negative":{"class_type": "CLIPTextEncode", "inputs": {"clip": ["text-encoder", 0], "text": ""}},
+    "refs":{"class_type": "ReferenceMultiLatent", "inputs": {"positive": ["prompt", 0], "negative": ["negative", 0], "vae": ["vae", 0], "resolution": "resize", "resolution.megapixels": 1.0}},
+    "latent":{"class_type": "EmptyFlux2LatentImage", "inputs": {"width": 1024, "height": 1024, "batch_size": 1}},
+    "sampler":{"class_type": "KSampler", "inputs": {"model": ["unet", 0], "positive": ["refs", 0], "negative": ["refs", 1], "latent_image": ["latent", 0], "seed": 0, "steps": 50, "cfg": 3.5, "sampler_name": "euler", "scheduler": "simple", "denoise": 1}},
+    "decode":{"class_type": "VAEDecode", "inputs": {"samples": ["sampler", 0], "vae": ["vae", 0]}},
+    "save":{"class_type": "SaveImage", "inputs": {"images": ["decode", 0], "filename_prefix": "PixAnvil"}}
+  }
+}

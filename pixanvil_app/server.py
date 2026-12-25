@@ -71,9 +71,9 @@ class Generation(BaseModel):
     workflow: str = 'flux-dev'
     model: str = ''
     quality: str = 'quality'
-    # None = the workflow package's default canvas / clip length.
-    width: int | None = Field(default=None,ge=256,le=1536)
-    height: int | None = Field(default=None,ge=256,le=1536)
+    # None = the workflow package's default canvas / clip length. Each workflow sets its own largest side (1536 by default).
+    width: int | None = Field(default=None,ge=256,le=4096)
+    height: int | None = Field(default=None,ge=256,le=4096)
     frames: int | None = Field(default=None,ge=1,le=1000)
     fps: int | None = Field(default=None,ge=8,le=60)
     seed: str = '-1'
@@ -82,11 +82,12 @@ class Generation(BaseModel):
     count: int = Field(default=1,ge=1,le=8)
     emphasis: list[Emphasis] = Field(default_factory=list,max_length=12)
     # ref2vid: a clip built from reference images. vid2vid: a clip that follows a source video, with or without them.
-    operation: Literal['txt2img','variation','refine','upscale','img2vid','edit','ref2vid','vid2vid'] = 'txt2img'
+    # ref2img: an image built from reference images; the first is the one it changes.
+    operation: Literal['txt2img','variation','refine','upscale','img2vid','edit','ref2vid','vid2vid','ref2img'] = 'txt2img'
     source_asset_id: str | None = Field(default=None,max_length=100)
     end_asset_id: str | None = Field(default=None,max_length=100)
-    # In prompt order: the first is <Picture 1>.
-    reference_asset_ids: list[str] = Field(default_factory=list,max_length=9)
+    # In prompt order: the first is <Picture 1> (<image1> for Qwen). Each workflow sets its own limit, ten at most.
+    reference_asset_ids: list[str] = Field(default_factory=list,max_length=10)
     # What a vid2vid clip takes from its source video. Depth and pose are planned.
     control: Literal['canny'] = 'canny'
     variation_seed: str = '-1'
@@ -469,17 +470,19 @@ def make_app(state=None, worker=True, client_factory=Comfy):
             operation=data['operation']
             references=[]
             if data['reference_asset_ids']:
-                if operation not in ('ref2vid','vid2vid'): raise ValueError('Reference images need a video workflow that takes them')
+                if operation not in ('ref2vid','vid2vid','ref2img'): raise ValueError('Reference images need a workflow that takes them')
                 references=[store.asset(asset_id) for asset_id in data['reference_asset_ids']]
                 if not all(references): raise ValueError('Choose reference images from the gallery')
             if data['end_asset_id']:
                 if data['operation']!='img2vid': raise ValueError('An end image needs a video workflow')
                 end=store.asset(data['end_asset_id'])
                 if not end: raise ValueError('Choose an end image from the gallery')
-            if operation=='ref2vid':
-                if data['source_asset_id']: raise ValueError('A clip made from reference images takes no source image')
+            if operation in ('ref2vid','ref2img'):
+                if data['source_asset_id']: raise ValueError('Reference images replace a source image; add it as <Picture 1> instead')
                 if not references: raise ValueError('Choose a reference image from the gallery')
                 data['parent_asset_id']=references[0]['id']
+                # An image made from references takes the shape of <Picture 1>.
+                data['source_size']=[references[0]['width'],references[0]['height']]
             elif operation=='vid2vid':
                 source=store.asset(data['source_asset_id']) if data['source_asset_id'] else None
                 if not source or source['recipe'].get('media')!='video': raise ValueError('Choose a video to follow from the gallery')

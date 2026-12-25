@@ -27,6 +27,9 @@ def validate_graph(graph, info):
             errors.append('Missing node: '+node['class_type']); continue
         required = definition.get('input',{}).get('required',{})
         for name, spec in required.items():
+            # A list of inputs that grows as they are connected (reference images, say) may stay empty.
+            if str(spec[0]).startswith('COMFY_AUTOGROW') and spec[1].get('template',{}).get('min',0)==0:
+                continue
             if name not in node['inputs']:
                 errors.append(f'{node["class_type"]}: missing input {name}'); continue
             value = node['inputs'][name]
@@ -93,10 +96,10 @@ def catalog(info, embeddings=()):
     return results
 
 
-def fit_canvas(size, pixels):
-    """A canvas with the source's aspect ratio at about `pixels`, in the multiples of 64 the API accepts."""
+def fit_canvas(size, pixels, step=64, largest=1536):
+    """A canvas with the source's aspect ratio at about `pixels`, in multiples of `step` (64 by default, as the API accepts)."""
     ratio = size[0]/size[1]
-    def side(value): return min(1536,max(256,round(value/64)*64))
+    def side(value): return min(largest,max(256,round(value/step)*step))
     return side((pixels*ratio)**.5), side((pixels/ratio)**.5)
 
 
@@ -147,15 +150,17 @@ def compile_recipe(values, info, advanced=True, embeddings=()):
     if package.get('image_required') and operation=='txt2img':
         raise ValueError('This workflow animates an image; add a start image' if start
                          else 'This workflow needs a reference image or a video to follow')
-    if operation=='ref2vid' and not reference:
+    if operation=='ref2vid' and not (reference and video):
         raise ValueError('Choose a video workflow that takes reference images')
+    if operation=='ref2img' and not (reference and not video):
+        raise ValueError('Choose an image workflow that takes reference images')
     if operation=='vid2vid' and not control:
         raise ValueError('Choose a video workflow that can follow a video')
     if references and not reference:
         raise ValueError('This workflow does not take reference images')
     if reference and len(references)>reference['max']:
         raise ValueError(f'This workflow takes up to {reference["max"]} reference images')
-    if operation=='ref2vid' and not references:
+    if operation in ('ref2vid','ref2img') and not references:
         raise ValueError('Add a reference image')
     if operation=='img2vid':
         if not start:
@@ -170,8 +175,16 @@ def compile_recipe(values, info, advanced=True, embeddings=()):
             raise ValueError('Choose an image-editing workflow for Edit')
         # The edit keeps the source's shape; the saved asset records the exact output size.
         data['width'],data['height'] = data['source_size']
+    if operation=='ref2img':
+        # The image keeps the shape of <Picture 1>, at the size the model scales its references to.
+        data['width'],data['height'] = fit_canvas(data['source_size'], reference['pixels'], reference['step'], package['max_side'])
+        data['source_fit'] = 'scale'
     for field in ('width','height'):
         data[field] = data.get(field) or defaults.get(field,1024)
+    # An edit's size only records its source's shape; the edit model picks its own canvas.
+    largest = package.get('max_side',1536)
+    if operation!='edit' and max(data['width'],data['height'])>largest:
+        raise ValueError(f'This workflow makes images up to {largest} pixels on a side')
     for field in ('frames','fps'):
         data[field] = (data.get(field) or defaults[field]) if video else None
     if video:
@@ -197,6 +210,9 @@ def compile_recipe(values, info, advanced=True, embeddings=()):
     data['cfg'] = profile['cfg'] if data.get('cfg') is None else data['cfg']
     if package['id']=='flux-schnell' and (data['steps']!=4 or data['cfg']!=0):
         raise ValueError('Schnell template requires four steps and guidance 0')
+    # A model distilled to a fixed schedule runs only its profile's steps and guidance.
+    if package.get('fixed_sampling') and (data['steps'],data['cfg'])!=(profile['steps'],profile['cfg']):
+        raise ValueError(f'This workflow always runs {profile["steps"]} steps at guidance {profile["cfg"]:g}; leave steps and guidance empty')
     seed_max = package.get('seed_max')
     if data['seed'] in ('','-1','random'):
         # A limited range keeps headroom so consecutive batch seeds stay valid.
@@ -238,17 +254,23 @@ def compile_recipe(values, info, advanced=True, embeddings=()):
     if active or active_networks:
         # Each LoRA changes the checkpoint and its text encoder and hands both to the next, in stack order; each
         # hypernetwork then changes the model alone. Whatever read the checkpoint now reads the end of that chain.
-        model, clip = list(adapters['model']), list(adapters['clip'])
+        # A family whose LoRAs patch the diffusion model only (Qwen-Image, FLUX 3 Klein) names no text-encoder output.
+        model, clip = list(adapters['model']), adapters.get('clip') and list(adapters['clip'])
         for index, lora in enumerate(active):
-            graph[f'lora-{index}'] = {'class_type':'LoraLoader','inputs':{'model':model,'clip':clip,'lora_name':lora['name'],
-                                      'strength_model':lora['weight'],'strength_clip':lora['weight']}}
-            model, clip = [f'lora-{index}',0], [f'lora-{index}',1]
+            if clip:
+                graph[f'lora-{index}'] = {'class_type':'LoraLoader','inputs':{'model':model,'clip':clip,'lora_name':lora['name'],
+                                          'strength_model':lora['weight'],'strength_clip':lora['weight']}}
+                model, clip = [f'lora-{index}',0], [f'lora-{index}',1]
+            else:
+                graph[f'lora-{index}'] = {'class_type':'LoraLoaderModelOnly','inputs':{'model':model,'lora_name':lora['name'],
+                                          'strength_model':lora['weight']}}
+                model = [f'lora-{index}',0]
         for index, network in enumerate(active_networks):
             graph[f'hypernetwork-{index}'] = {'class_type':'HypernetworkLoader','inputs':{'model':model,
                                               'hypernetwork_name':network['name'],'strength':network['weight']}}
             model = [f'hypernetwork-{index}',0]
         for node, key in adapters['model_inputs']: graph[node]['inputs'][key] = model
-        for node, key in adapters['clip_inputs']: graph[node]['inputs'][key] = clip
+        for node, key in adapters.get('clip_inputs',[]): graph[node]['inputs'][key] = clip
     if operation=='edit':
         graph[source['node']]['inputs'][source['input']] = 'pixanvil/'+data['input_name']
     if operation=='img2vid':
@@ -263,10 +285,17 @@ def compile_recipe(values, info, advanced=True, embeddings=()):
                                   'width':data['width'],'height':data['height'],'crop':'center'}}
             graph[target['node']]['inputs'][target['input']] = [key+'-size',0]
         data['source_fit'] = 'center-crop'
-    # The prompt calls reference images <Picture 1>, <Picture 2>, ... in this order.
+    # The prompt calls reference images <Picture 1>, <Picture 2>, ... in this order. A package whose model wants its
+    # references at a set size resizes each one first; `first` is the number its node gives the first reference.
     for index, item in enumerate(references):
-        graph[f'reference-image-{index}'] = {'class_type':'LoadImage','inputs':{'image':'pixanvil/'+item['name']}}
-        graph[reference['node']]['inputs'][f'{reference["input"]}{index}'] = [f'reference-image-{index}',0]
+        image = f'reference-image-{index}'
+        graph[image] = {'class_type':'LoadImage','inputs':{'image':'pixanvil/'+item['name']}}
+        if reference.get('resize'):
+            resize = copy.deepcopy(reference['resize'])
+            resize['inputs']['image'] = [image,0]
+            graph[f'reference-size-{index}'] = resize
+            image = f'reference-size-{index}'
+        graph[reference['node']]['inputs'][f'{reference["input"]}{index+reference.get("first",0)}'] = [image,0]
     if operation=='vid2vid':
         # The source video, already cut to this clip's canvas, length and frame rate, becomes the guidance the model follows.
         kind = control['types'].get(data.get('control'))

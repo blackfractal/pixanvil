@@ -64,18 +64,18 @@ function videoMode(){return mode()==='video';}
 const chosenWorkflow=()=>workflows.find(w=>w.id===$('#workflow').value);
 // A reference workflow follows a video when one is attached (vid2vid), and otherwise builds the clip from its reference images (ref2vid).
 function apiOperation(){
-  const m=mode();if(m==='image')return 'txt2img';if(m!=='video')return m;
+  const m=mode();if(m==='image')return chosenWorkflow()?.reference_images&&referenceAssets.some(Boolean)?'ref2img':'txt2img';if(m!=='video')return m;
   if(chosenWorkflow()?.reference_images)return sourceAsset?'vid2vid':referenceAssets.some(Boolean)?'ref2vid':'txt2img';
   return sourceAsset||endAsset?'img2vid':'txt2img';
 }
-function modeOf(r){const op=r.operation||'txt2img';if(op==='img2vid'||workflows.find(w=>w.id===r.workflow)?.media==='video')return 'video';return ['txt2img','import','frame'].includes(op)?'image':op;}
-function fits(w,m){return m==='video'?w.media==='video':m==='edit'?!!w.source_image:w.media!=='video'&&!w.source_image&&!(m==='refine'&&w.id==='flux-schnell');}
+function modeOf(r){const op=r.operation||'txt2img';if(op==='img2vid'||workflows.find(w=>w.id===r.workflow)?.media==='video')return 'video';return ['txt2img','ref2img','import','frame'].includes(op)?'image':op;}
+function fits(w,m){return m==='video'?w.media==='video':m==='edit'?!!w.source_image:w.media!=='video'&&!w.source_image&&!(m==='refine'&&(w.id==='flux-schnell'||w.img2img===false));}
 function setMode(m,workflow){
   $('#operation').querySelector('[value=variation]').disabled=false;$('#operation').value=m;
   const list=workflows.filter(w=>fits(w,m)),current=workflow||$('#workflow').value;
   $('#workflow').replaceChildren(...list.map(w=>{const o=el('option','',w.name+(w.available?'':' — unavailable'));o.value=w.id;return o;}));
   const chosen=list.find(w=>w.id===current)||list.find(w=>w.available)||list[0];if(chosen)$('#workflow').value=chosen.id;
-  if(m==='image')sourceAsset=null;if(m!=='video'){endAsset=null;referenceAssets=[];}
+  if(m==='image')sourceAsset=null;if(m!=='video')endAsset=null;if(!['video','image'].includes(m))referenceAssets=[];
 }
 function fitRefineCanvas(asset){const scale=Math.min(1,1536/Math.max(asset.width,asset.height));setDimensions(Math.max(256,Math.round(asset.width*scale/64)*64),Math.max(256,Math.round(asset.height*scale/64)*64));}
 // Video workflow packages list their own canvases and clip lengths; image workflows share one canvas list.
@@ -90,8 +90,8 @@ function data(){
   const [width,height]=upscale?[1024,1024]:$('#dimensions').value==='auto'?[null,null]:$('#dimensions').value.split('x').map(Number);
   return {prompt:upscale?$('#prompt').value||'Upscale source image':$('#prompt').value,negative:upscale?'':$('#negative').value,workflow:$('#workflow').value||'flux-dev',model:$('#model').value,quality:profiles[Number($('#quality').value)],seed:$('#seed').value,width,height,count:upscale?1:Number($('#count').value),steps:upscale?null:$('#steps').value?Number($('#steps').value):null,cfg:upscale?null:$('#cfg').value?Number($('#cfg').value):null,emphasis:!upscale&&$('#emphasis-text').value?[{text:$('#emphasis-text').value,weight:Number($('#emphasis-weight').value)}]:[],
     frames:video?Number($('#duration').value):null,fps:null,
-    operation,source_asset_id:['txt2img','ref2vid'].includes(operation)?null:sourceAsset?.id||null,end_asset_id:operation==='img2vid'?endAsset?.id||null:null,
-    reference_asset_ids:['ref2vid','vid2vid'].includes(operation)?referenceAssets.filter(Boolean).map(a=>a.id):[],
+    operation,source_asset_id:['txt2img','ref2vid','ref2img'].includes(operation)?null:sourceAsset?.id||null,end_asset_id:operation==='img2vid'?endAsset?.id||null:null,
+    reference_asset_ids:['ref2vid','vid2vid','ref2img'].includes(operation)?referenceAssets.filter(Boolean).map(a=>a.id):[],
     loras:upscale?[]:networksOf('lora'),hypernetworks:upscale?[]:networksOf('hypernetwork'),
     variation_seed:$('#variation-seed').value,variation_strength:Number($('#variation-strength').value),denoise:Number($('#denoise').value),scale:Number($('#upscale-factor').value),upscale_model:$('#upscale-model').value,
     refinement:!upscale&&!video&&$('#refinement-enabled').checked?{workflow:$('#refinement-workflow').value,model:$('#refinement-model').value,steps:Number($('#refinement-steps').value),denoise:Number($('#refinement-denoise').value)}:null};
@@ -142,7 +142,7 @@ function installedModel(name){
   const found=[...new Set(workflows.flatMap(w=>w.models))].filter(m=>stem(m)===name);
   return found.length===1?found[0]:name;
 }
-function loadRecipe(r){r={...r,model:installedModel(r.model)};let wf=r.workflow&&workflows.some(w=>w.id===r.workflow)?r.workflow:null;if(!wf&&r.model&&r.operation!=='upscale'){const match=workflows.find(w=>w.models.includes(r.model));if(match)wf=match.id;else notice('The imported model is unavailable. Select a compatible installed model before generating.');}const source=sourceAsset,end=endAsset,references=referenceAssets;setMode(modeOf({...r,workflow:wf}),wf);sourceAsset=r.operation&&!['txt2img','ref2vid'].includes(r.operation)?source:null;endAsset=r.operation==='img2vid'?end:null;referenceAssets=['ref2vid','vid2vid'].includes(r.operation)?references:[];loadAdapters(r);setModelOptions($('#workflow').value,r.model);$('#prompt').value=r.prompt||'';const w=workflows.find(w=>w.id===$('#workflow').value);$('#negative').value=w?.negative?(r.negative||''):'';$('#seed').value=r.seed??'-1';if(r.width&&r.height&&r.operation!=='edit')setDimensions(r.width,r.height);if(r.frames){$('#duration').value=r.frames;showLength();}$('#quality').value=Math.max(0,profiles.indexOf(r.quality||'quality'));$('#steps').value=r.operation==='upscale'?'':r.steps??'';$('#cfg').value=r.operation==='upscale'?'':r.cfg??'';$('#count').value=r.count||1;$('#emphasis-text').value=w?.emphasis?(r.emphasis?.[0]?.text||''):'';$('#emphasis-weight').value=r.emphasis?.[0]?.weight??1;
+function loadRecipe(r){r={...r,model:installedModel(r.model)};let wf=r.workflow&&workflows.some(w=>w.id===r.workflow)?r.workflow:null;if(!wf&&r.model&&r.operation!=='upscale'){const match=workflows.find(w=>w.models.includes(r.model));if(match)wf=match.id;else notice('The imported model is unavailable. Select a compatible installed model before generating.');}const source=sourceAsset,end=endAsset,references=referenceAssets;setMode(modeOf({...r,workflow:wf}),wf);sourceAsset=r.operation&&!['txt2img','ref2vid','ref2img'].includes(r.operation)?source:null;endAsset=r.operation==='img2vid'?end:null;referenceAssets=['ref2vid','vid2vid','ref2img'].includes(r.operation)?references:[];loadAdapters(r);setModelOptions($('#workflow').value,r.model);$('#prompt').value=r.prompt||'';const w=workflows.find(w=>w.id===$('#workflow').value);$('#negative').value=w?.negative?(r.negative||''):'';$('#seed').value=r.seed??'-1';if(r.width&&r.height&&r.operation!=='edit')setDimensions(r.width,r.height);if(r.frames){$('#duration').value=r.frames;showLength();}$('#quality').value=Math.max(0,profiles.indexOf(r.quality||'quality'));$('#steps').value=r.operation==='upscale'?'':r.steps??'';$('#cfg').value=r.operation==='upscale'?'':r.cfg??'';$('#count').value=r.count||1;$('#emphasis-text').value=w?.emphasis?(r.emphasis?.[0]?.text||''):'';$('#emphasis-weight').value=r.emphasis?.[0]?.weight??1;
   $('#variation-seed').value=r.variation_seed??'-1';$('#variation-strength').value=r.variation_strength??.15;$('#denoise').value=r.denoise??.25;$('#upscale-factor').value=r.scale||2;if(r.upscale_model)$('#upscale-model').value=r.upscale_model;
   $('#refinement-enabled').checked=!!r.refinement;$('#refinement-workflow').value=r.refinement?.workflow||'sdxl';refinementModels(r.refinement?.model);$('#refinement-steps').value=r.refinement?.steps||20;$('#refinement-denoise').value=r.refinement?.denoise??.25;updateOperation();if(['img2vid','vid2vid'].includes(r.operation)&&r.width&&r.height)setDimensions(r.width,r.height);updateLabels();saveDraft();
 }
@@ -155,6 +155,11 @@ function showSlot(name,asset,show,title,empty){
 }
 // Reference images are a list, one line each, numbered as the prompt names them. "Add another" opens one empty line at
 // the end that waits for a file or a gallery image; the list stops growing at the workflow's limit.
+// How a workflow's prompt names its nth reference image (n from 1): <Picture n> unless its package says otherwise,
+// such as Qwen's <imagen> or FLUX 3 Klein's <ref_image_k>, which counts from tag_start 0.
+function referenceTag(w,n){const r=w?.reference_images;return (r?.tag||'<Picture {n}>').replace('{n}',n-1+(r?.tag_start??1));}
+// Seed variations and redraws re-noise the image; a model distilled to a fixed schedule cannot.
+function redraws(workflowId){return workflows.find(w=>w.id===workflowId)?.img2img!==false;}
 function setReference(asset){
   const max=chosenWorkflow()?.reference_images?.max||0,empty=referenceAssets.indexOf(null);
   if(empty>=0)referenceAssets[empty]=asset;
@@ -166,13 +171,13 @@ function showReferences(w){
   $('#reference-card').hidden=!max;if(!max)return;
   if(!referenceAssets.length)referenceAssets=[null];
   $('#reference-title').textContent=sourceAsset?'REFERENCE IMAGES · OPTIONAL':'REFERENCE IMAGES';
-  $('#reference-description').textContent='The clip shows what is in these images (a character, an object, a place) without starting on them. Name each one in the prompt by its tag.';
+  $('#reference-description').textContent=w.media==='video'?'The clip shows what is in these images (a character, an object, a place) without starting on them. Name each one in the prompt by its tag.':`${referenceTag(w,1)} is the image to change and the result keeps its shape; the others lend a person, a place, a pose or a style. Name each one in the prompt by its tag. Leave the list empty to make an image from the prompt alone.`;
   const button=(text,action)=>{const b=el('button','text-button',text);b.type='button';b.onclick=action;return b;};
   $('#reference-list').replaceChildren(...referenceAssets.map((asset,index)=>{
     const line=el('div','reference-line'),text=el('p');
     if(asset){const img=el('img');img.src=`/api/assets/${asset.id}/thumbnail`;img.alt=`Reference image ${index+1}`;line.append(img);text.textContent=`${asset.width} × ${asset.height} · ${asset.recipe.prompt.slice(0,80)}`;}
     else text.textContent='Waiting for an image: choose a file or a gallery image, or drop a file here.';
-    line.append(el('span','tag',`<Picture ${index+1}>`),text);
+    line.append(el('span','tag',referenceTag(w,index+1)),text);
     if(!asset)line.append(button('Choose a file',()=>$('#reference-file').click()),button('Choose from gallery',run(()=>openPicker('reference'))));
     // The list always keeps one line, so its only empty line has nothing to remove.
     if(asset||referenceAssets.length>1)line.append(button('Remove',()=>{referenceAssets.splice(index,1);updateOperation();saveDraft();}));
@@ -283,32 +288,33 @@ function updateOperation(){
     if(sourceAsset&&isVideo(sourceAsset)!==!!w.control_video)sourceAsset=null;
     if(!w.end_image)endAsset=null;if(!w.reference_images)referenceAssets=[];
   }
+  if(m==='image'&&!w?.reference_images)referenceAssets=[];
   const op=apiOperation(),upscale=op==='upscale',variation=op==='variation';
   // A seed variation needs a generated image, so it is offered only when one is the source.
-  $('#operation').querySelector('[value=variation]').disabled=!(variation||(sourceAsset&&!isVideo(sourceAsset)&&['txt2img','variation'].includes(sourceAsset.recipe.operation||'txt2img')));
+  $('#operation').querySelector('[value=variation]').disabled=!(variation||(sourceAsset&&!isVideo(sourceAsset)&&['txt2img','variation'].includes(sourceAsset.recipe.operation||'txt2img')&&redraws(sourceAsset.recipe.workflow)));
   $('#video-controls').hidden=!video;$('#refinement-section').hidden=video;
   // Animating defaults to a canvas with the source image's shape; the server picks the size.
   const auto=$('#dimensions').querySelector('[value=auto]');
   const fitted=op==='img2vid'||op==='vid2vid';
   if(fitted&&!auto){const o=el('option','',op==='vid2vid'?'Match the source video':'Match the source image');o.value='auto';$('#dimensions').prepend(o);$('#dimensions').value='auto';}else if(!fitted&&auto)auto.remove();
-  $('#prompt').placeholder=op==='img2vid'?'Describe the motion and the sound: what happens after this frame…':op==='vid2vid'?'Describe how the new clip should look and sound; its motion follows the video. Name reference images by their tags: <Picture 1>…':w?.reference_images&&video?'Describe the clip, naming each reference image by its tag: <Picture 1> walks into the room…':op==='edit'?'Describe the change: what to alter, and what must stay the same…':video?'Describe the clip you want to make, including sounds and speech…':'Describe the image you want to make…';
+  $('#prompt').placeholder=op==='img2vid'?'Describe the motion and the sound: what happens after this frame…':op==='vid2vid'?'Describe how the new clip should look and sound; its motion follows the video. Name reference images by their tags: <Picture 1>…':w?.reference_images&&video?'Describe the clip, naming each reference image by its tag: <Picture 1> walks into the room…':w?.reference_images?`Describe the image, naming reference images by their tags: put the person from ${referenceTag(w,1)} in the background of ${referenceTag(w,2)}, in the pose of ${referenceTag(w,3)}…`:op==='edit'?'Describe the change: what to alter, and what must stay the same…':op==='refine'?'Describe the whole picture as it should look; the redraw keeps this image\'s layout, and denoise sets how much changes…':video?'Describe the clip you want to make, including sounds and speech…':'Describe the image you want to make…';
   const follows=video&&!!w?.control_video;
   showSlot('source',sourceAsset,video?!!w?.start_image||follows:m!=='image',follows?'VIDEO TO FOLLOW · OPTIONAL':video?(w?.image_required?'START IMAGE':'START IMAGE · OPTIONAL'):op==='edit'?'IMAGE TO CHANGE':'SOURCE IMAGE',follows?'The new clip follows this clip\'s motion and outlines. Choose one from the gallery, or open a clip in Gallery and choose Restyle.':video?'The clip opens on this image. Choose or drop a file here, or open an image in Gallery and choose Animate.':'Choose or drop a file here, or open an image in Gallery and use its buttons.');
   // A video to follow comes from the gallery; Import files brings an outside one in first.
   $('#source-upload').hidden=follows;
-  showReferences(video?w:null);
+  showReferences(video||m==='image'?w:null);
   showAdapters(w);showEmbeddings();
   showSlot('end',endAsset,video&&!!w?.end_image,'END IMAGE · OPTIONAL','The clip finishes on this image. Choose or drop a file here; use it alone or with a start image.');
   $('#variation-controls').hidden=!variation;$('#denoise-controls').hidden=op!=='refine';$('#upscale-controls').hidden=!upscale;
   $('#direction-controls').hidden=upscale;$('#sampler-controls').hidden=upscale;$('#prompt').disabled=upscale;
   for(const id of ['seed','random-seed','workflow','model','dimensions'])$('#'+id).disabled=variation;
   $('#count').disabled=!!editingJob;
-  $('#dimensions').disabled=variation||op==='edit';
+  $('#dimensions').disabled=variation||op==='edit'||op==='ref2img';
   $('#refinement-controls').hidden=!$('#refinement-enabled').checked;
-  const labels={txt2img:'Generate image ↗',variation:'Generate variation ↗',refine:'Refine image ↗',upscale:'Upscale image ↗',img2vid:'Animate image ↗',edit:'Edit image ↗'};
-  $('#generate-button').textContent=editingJob?'Save changes to queued job ↗':video?'Generate video ↗':labels[op];$('#operation-caption').textContent=op==='txt2img'?'Create something new':video?'Source images preserved · clip saved separately':'Original preserved · result saved separately';
+  const labels={txt2img:'Generate image ↗',ref2img:'Generate image ↗',variation:'Generate variation ↗',refine:'Refine image ↗',upscale:'Upscale image ↗',img2vid:'Animate image ↗',edit:'Edit image ↗'};
+  $('#generate-button').textContent=editingJob?'Save changes to queued job ↗':video?'Generate video ↗':labels[op];$('#operation-caption').textContent=op==='txt2img'?'Create something new':op==='ref2img'?`Reference images preserved · result saved separately, in the shape of ${referenceTag(w,1)}`:op==='edit'?'An editing model follows your instruction · original preserved':op==='refine'?'An image model redraws the whole picture · original preserved':video?'Source images preserved · clip saved separately':'Original preserved · result saved separately';
   const feature=toolCapabilities[op],ref=workflows.find(w=>w.id===$('#refinement-workflow').value);
-  $('#generate-button').disabled=busy||editLocked||(op!=='txt2img'&&(!(sourceAsset||endAsset||referenceAssets.some(Boolean))||!feature?.available))||(!upscale&&!w?.available)||(op==='refine'&&(w?.id==='flux-schnell'||w?.media==='video'))||(op==='img2vid'&&!w?.start_image)||(video&&!!w?.image_required&&op==='txt2img')||(op==='edit'&&!w?.source_image)||(['txt2img','refine'].includes(op)&&!!w?.source_image)||(!upscale&&!video&&$('#refinement-enabled').checked&&!ref?.available);
+  $('#generate-button').disabled=busy||editLocked||(op!=='txt2img'&&(!(sourceAsset||endAsset||referenceAssets.some(Boolean))||!feature?.available))||(!upscale&&!w?.available)||(op==='refine'&&(w?.id==='flux-schnell'||w?.media==='video'||!redraws(w?.id)))||(op==='img2vid'&&!w?.start_image)||(video&&!!w?.image_required&&op==='txt2img')||(op==='edit'&&!w?.source_image)||(['txt2img','refine'].includes(op)&&!!w?.source_image)||(!upscale&&!video&&$('#refinement-enabled').checked&&!ref?.available);
   $('#upscale-description').textContent=sourceAsset?`Output: ${sourceAsset.width*Number($('#upscale-factor').value)} × ${sourceAsset.height*Number($('#upscale-factor').value)}. RealESRGAN renders at 4×, then resizes for a 2× result.`:'';
   for(const [id,label] of [['variation-strength','variation-label'],['denoise','denoise-label'],['refinement-denoise','refinement-label']])$('#'+label).textContent=Number($('#'+id).value).toFixed(2);
 }
@@ -318,10 +324,10 @@ async function restoreRecipe(r){sourceAsset=await findAsset(r.source_asset_id);e
 async function startImageTool(op,asset=selected){
   // "Use as reference" starts a reference list with the image; every other tool takes the item as its source.
   endEditing(false);sourceAsset=op==='ref2vid'?null:asset;endAsset=null;referenceAssets=op==='ref2vid'?[asset]:[];const r={...asset.recipe,operation:op,source_asset_id:asset.id,end_asset_id:null,variation_seed:'-1',count:1};
-  if(op==='refine'){r.refinement=null;if(['flux-schnell','upscale','import'].includes(r.workflow)||r.operation==='frame'||workflows.find(w=>w.id===r.workflow)?.media==='video'||workflows.find(w=>w.id===r.workflow)?.source_image){r.workflow='sdxl';r.model='';r.steps=null;r.cfg=null;}const scale=Math.min(1,1536/Math.max(asset.width,asset.height));r.width=Math.max(256,Math.round(asset.width*scale/64)*64);r.height=Math.max(256,Math.round(asset.height*scale/64)*64);}
+  if(op==='refine'){r.refinement=null;if(['flux-schnell','upscale','import'].includes(r.workflow)||r.operation==='frame'||workflows.find(w=>w.id===r.workflow)?.media==='video'||workflows.find(w=>w.id===r.workflow)?.source_image||!redraws(r.workflow)){r.workflow='sdxl';r.model='';r.steps=null;r.cfg=null;}const scale=Math.min(1,1536/Math.max(asset.width,asset.height));r.width=Math.max(256,Math.round(asset.width*scale/64)*64);r.height=Math.max(256,Math.round(asset.height*scale/64)*64);}
   if(op==='edit'){const w=workflows.find(w=>w.source_image&&w.available)||workflows.find(w=>w.source_image);Object.assign(r,{workflow:w?.id||r.workflow,model:'',steps:null,cfg:null,refinement:null,negative:'',emphasis:[],seed:'-1',prompt:''});}
   if(op==='img2vid'){const w=workflows.find(w=>w.start_image&&w.available)||workflows.find(w=>w.start_image);Object.assign(r,{workflow:w?.id||r.workflow,model:'',steps:null,cfg:null,width:null,height:null,frames:null,refinement:null,negative:'',emphasis:[],seed:'-1'});if(asset.recipe.operation==='import')r.prompt='';}
-  if(op==='ref2vid'||op==='vid2vid'){const w=workflows.find(w=>w.reference_images&&w.available)||workflows.find(w=>w.reference_images);Object.assign(r,{workflow:w?.id||r.workflow,model:'',steps:null,cfg:null,width:null,height:null,frames:null,refinement:null,negative:'',emphasis:[],seed:'-1'});if(op==='ref2vid'||asset.recipe.operation==='import')r.prompt='';}
+  if(op==='ref2vid'||op==='vid2vid'){const w=workflows.find(w=>w.reference_images&&w.media==='video'&&w.available)||workflows.find(w=>w.reference_images&&w.media==='video');Object.assign(r,{workflow:w?.id||r.workflow,model:'',steps:null,cfg:null,width:null,height:null,frames:null,refinement:null,negative:'',emphasis:[],seed:'-1'});if(op==='ref2vid'||asset.recipe.operation==='import')r.prompt='';}
   loadRecipe(r);if(op==='vid2vid')fitLength(asset);$('#viewer').close();tab('generate');
   if(!toolCapabilities[op]?.available)notice(toolCapabilities[op]?.issues?.join('; ')||'Connect to SPARK to use this operation.');else notice('');
 }
@@ -604,7 +610,7 @@ function openAsset(a){selected=a;markSeen([a]);const video=isVideo(a),file=`/api
   viewerClip=video?{fps:a.recipe.fps}:null;
   if(video)api(`/assets/${a.id}/frames`).then(f=>{if(selected?.id===a.id)viewerClip={fps:f.fps};}).catch(()=>{});
   if(video){withSound($('#full-video'));if(!$('#full-video').src.endsWith(file)){$('#full-video').poster=`/api/assets/${a.id}/thumbnail`;$('#full-video').src=file;}}else{$('#full-video').removeAttribute('src');$('#full-image').src=file;$('#full-image').alt=a.recipe.prompt;}
-  $('#image-prompt').textContent=a.recipe.prompt;$('#image-details').replaceChildren();const details={Operation:a.recipe.operation||'txt2img',Model:a.recipe.model,Seed:a.recipe.seed,Size:`${a.width} × ${a.height}`,Steps:a.recipe.steps,Guidance:a.recipe.cfg,Workflow:a.recipe.workflow,File:a.path};if(video)details.Length=`${clipSeconds(a.recipe)} s · ${a.recipe.frames} frames at ${a.recipe.fps} fps`;if(a.recipe.operation==='variation'){details['Variation seed']=a.recipe.variation_seed;details.Strength=a.recipe.variation_strength;}if(a.recipe.operation==='refine')details.Denoise=a.recipe.denoise;if(a.recipe.refinement)details['Second model']=a.recipe.refinement.model;if(a.recipe.loras?.length)details.LoRAs=a.recipe.loras.map(l=>`${shortName(l.name)} × ${l.weight}${l.enabled===false?' (off)':''}`).join(', ');if(a.recipe.hypernetworks?.length)details.Hypernetworks=a.recipe.hypernetworks.map(n=>`${shortName(n.name)} × ${n.weight}${n.enabled===false?' (off)':''}`).join(', ');if(a.recipe.embeddings?.length)details.Embeddings=a.recipe.embeddings.map(fileName).join(', ');for(const [k,v]of Object.entries(details)){ $('#image-details').append(el('dt','',k),el('dd','',String(v)));}$('#image-recipe').textContent=JSON.stringify(a.recipe,null,2);$('#download-image').href=file;$('#download-image').download=a.id+(video?'.mp4':'.png');$('#download-image').textContent=video?'Download MP4':'Download PNG';$('#refine-image').disabled=$('#upscale-image').disabled=$('#animate-image').disabled=$('#edit-image').disabled=$('#reference-image').disabled=video;$('#restyle-image').hidden=!video;$('#frame-image').hidden=!video;showFrameButtons(a);$('#reuse-image').disabled=a.recipe.operation==='sequence'||(video&&a.recipe.operation==='import');$('#favorite-image').textContent=a.favorite?'♥ Favorited':'♡ Favorite';$('#parent-image').hidden=!a.recipe.parent_asset_id;$('#vary-image').disabled=video||!['txt2img','variation'].includes(a.recipe.operation||'txt2img');run(updateBranchButton)(a);if(!$('#viewer').open)$('#viewer').showModal();}
+  $('#image-prompt').textContent=a.recipe.prompt;$('#image-details').replaceChildren();const details={Operation:a.recipe.operation||'txt2img',Model:a.recipe.model,Seed:a.recipe.seed,Size:`${a.width} × ${a.height}`,Steps:a.recipe.steps,Guidance:a.recipe.cfg,Workflow:a.recipe.workflow,File:a.path};if(video)details.Length=`${clipSeconds(a.recipe)} s · ${a.recipe.frames} frames at ${a.recipe.fps} fps`;if(a.recipe.operation==='variation'){details['Variation seed']=a.recipe.variation_seed;details.Strength=a.recipe.variation_strength;}if(a.recipe.operation==='refine')details.Denoise=a.recipe.denoise;if(a.recipe.refinement)details['Second model']=a.recipe.refinement.model;if(a.recipe.loras?.length)details.LoRAs=a.recipe.loras.map(l=>`${shortName(l.name)} × ${l.weight}${l.enabled===false?' (off)':''}`).join(', ');if(a.recipe.hypernetworks?.length)details.Hypernetworks=a.recipe.hypernetworks.map(n=>`${shortName(n.name)} × ${n.weight}${n.enabled===false?' (off)':''}`).join(', ');if(a.recipe.embeddings?.length)details.Embeddings=a.recipe.embeddings.map(fileName).join(', ');for(const [k,v]of Object.entries(details)){ $('#image-details').append(el('dt','',k),el('dd','',String(v)));}$('#image-recipe').textContent=JSON.stringify(a.recipe,null,2);$('#download-image').href=file;$('#download-image').download=a.id+(video?'.mp4':'.png');$('#download-image').textContent=video?'Download MP4':'Download PNG';$('#refine-image').disabled=$('#upscale-image').disabled=$('#animate-image').disabled=$('#edit-image').disabled=$('#reference-image').disabled=video;$('#restyle-image').hidden=!video;$('#frame-image').hidden=!video;showFrameButtons(a);$('#reuse-image').disabled=a.recipe.operation==='sequence'||(video&&a.recipe.operation==='import');$('#favorite-image').textContent=a.favorite?'♥ Favorited':'♡ Favorite';$('#parent-image').hidden=!a.recipe.parent_asset_id;$('#vary-image').disabled=video||!['txt2img','variation'].includes(a.recipe.operation||'txt2img')||!redraws(a.recipe.workflow);run(updateBranchButton)(a);if(!$('#viewer').open)$('#viewer').showModal();}
 // The open video's frame rate, read from its file (GET /api/assets/{id}/frames), for comma and period.
 let viewerClip=null;
 $('#viewer').addEventListener('keydown',e=>{

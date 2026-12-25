@@ -15,6 +15,8 @@ def capabilities(info):
         'img2vid':['LoadImage','ImageScale'],
         'edit':['LoadImage','FluxKontextImageScale','TextEncodeQwenImageEditPlus'],
         'ref2vid':['LoadImage','MiniMaxH3ReferenceToVideo'],
+        # Each reference-image workflow's own nodes are checked with its package.
+        'ref2img':['LoadImage'],
         'vid2vid':['LoadVideo','GetVideoComponents','ModelPatchLoader','MiniMaxH3FunControlNetApply'],
     }
     result={}
@@ -34,12 +36,16 @@ def seed(value):
 
 
 def extend_graph(data, graph, info):
-    from .workflows import compile_recipe, validate_graph
+    from .workflows import compile_recipe, packages, validate_graph
     operation=data.get('operation','txt2img')
-    sampler_id=next(n for n,v in graph.items() if v['class_type']=='KSampler')
     output_id=next(n for n,v in graph.items() if v['class_type']=='SaveImage')
     decode_id=next(n for n,v in graph.items() if v['class_type']=='VAEDecode')
-    sampler=graph[sampler_id]['inputs']
+    if operation in ('variation','refine'):
+        # Both re-noise through a KSampler; a model with a fixed distilled schedule has none to change.
+        if not packages()[data['workflow']].get('img2img',True):
+            raise ValueError('This workflow runs a fixed schedule and cannot make seed variations or redraws; choose its base model')
+        sampler_id=next(n for n,v in graph.items() if v['class_type']=='KSampler')
+        sampler=graph[sampler_id]['inputs']
     if operation=='variation':
         data['variation_seed']=seed(data.get('variation_seed','-1'))
         graph['var-noise']=node('PixAnvilVariationNoise',seed=int(data['seed']),
@@ -55,14 +61,14 @@ def extend_graph(data, graph, info):
         graph['input-size']=node('ImageScale',image=['input',0],upscale_method='lanczos',width=data['width'],height=data['height'],crop='disabled')
         graph['input-encode']=node('VAEEncode',pixels=['input-size',0],vae=graph[decode_id]['inputs']['vae'])
         sampler.update(latent_image=['input-encode',0],denoise=data['denoise'])
-    elif operation not in ('txt2img','edit'):
+    elif operation not in ('txt2img','edit','ref2img'):
         raise ValueError('Unsupported generation operation')
 
     refinement=data.get('refinement')
     if refinement:
         if refinement['workflow']=='flux-schnell': raise ValueError('Schnell cannot be a refinement pass')
         # LoRAs and hypernetworks belong to the first model's family; the second pass runs without them.
-        values={**data,**refinement,'operation':'txt2img','refinement':None,'emphasis':[],'loras':[],'hypernetworks':[],
+        values={**data,**refinement,'operation':'txt2img','refinement':None,'emphasis':[],'loras':[],'hypernetworks':[],'reference_inputs':[],
                 'negative':data.get('negative','') if refinement['workflow']=='sdxl' else ''}
         refined,second=compile_recipe(values,info,advanced=False)
         graph.pop(output_id)
